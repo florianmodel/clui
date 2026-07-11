@@ -18,6 +18,7 @@ export class NativeExecutor implements IExecutor {
   readonly name = 'Native';
 
   private activeProcess: ReturnType<typeof spawn> | null = null;
+  private readonly maxCapturedBytes = 10 * 1024 * 1024;
 
   async run(
     execution: ResolvedExecution,
@@ -29,7 +30,6 @@ export class NativeExecutor implements IExecutor {
     const fileBindings = inputBindings.filter((binding) => binding.type === 'file_input');
     const tempInputDir = fileBindings.length > 0 ? fs.mkdtempSync(path.join(os.tmpdir(), 'clui-input-')) : null;
     const tempOutputDir = outputDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'clui-output-'));
-    const ownedOutput = !outputDir;
 
     try {
       // Copy file_input steps into a temp /input tree with per-step subdirectories.
@@ -55,9 +55,7 @@ export class NativeExecutor implements IExecutor {
       const outputFiles: string[] = [];
       if (fs.existsSync(tempOutputDir)) {
         try {
-          for (const entry of fs.readdirSync(tempOutputDir)) {
-            outputFiles.push(path.join(tempOutputDir, entry));
-          }
+          outputFiles.push(...this.collectFiles(tempOutputDir));
         } catch {
           // Permissions issue or race with cleanup — return empty list rather than crash
         }
@@ -72,14 +70,12 @@ export class NativeExecutor implements IExecutor {
       };
     } finally {
       if (tempInputDir) fs.rmSync(tempInputDir, { recursive: true, force: true });
-      // Output dir: only clean up if we created it (caller didn't provide one)
-      if (ownedOutput) fs.rmSync(tempOutputDir, { recursive: true, force: true });
+      // Output dirs are intentionally kept so the renderer can open generated files.
     }
   }
 
   async capture(command: string[], timeoutMs = 15_000): Promise<CaptureResult> {
-    const cmd = command.join(' ');
-    return this.spawnCommand(cmd, { timeoutMs }, () => {});
+    return this.spawnCommand(command, { timeoutMs }, () => {});
   }
 
   async cancel(): Promise<void> {
@@ -90,28 +86,36 @@ export class NativeExecutor implements IExecutor {
   }
 
   private spawnCommand(
-    cmd: string,
+    command: string[],
     opts: { env?: Record<string, string>; timeoutMs: number },
     onLog: LogCallback,
   ): Promise<CaptureResult> {
     return new Promise((resolve) => {
-      const proc = spawn('sh', ['-c', cmd], {
+      const [executable, ...args] = command;
+      if (!executable) {
+        resolve({ exitCode: -1, stdout: '', stderr: 'No command provided' });
+        return;
+      }
+
+      const proc = spawn(executable, args, {
         env: { ...process.env, ...(opts.env ?? {}) },
       });
       this.activeProcess = proc;
 
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
+      let stdoutBytes = 0;
+      let stderrBytes = 0;
 
       proc.stdout.on('data', (chunk: Buffer) => {
-        stdoutChunks.push(chunk);
+        stdoutBytes = this.pushBounded(stdoutChunks, stdoutBytes, chunk);
         for (const line of chunk.toString().split('\n')) {
           if (line.trim()) onLog('stdout', line);
         }
       });
 
       proc.stderr.on('data', (chunk: Buffer) => {
-        stderrChunks.push(chunk);
+        stderrBytes = this.pushBounded(stderrChunks, stderrBytes, chunk);
         for (const line of chunk.toString().split('\n')) {
           if (line.trim()) onLog('stderr', line);
         }
@@ -204,16 +208,18 @@ export class NativeExecutor implements IExecutor {
 
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
+      let stdoutBytes = 0;
+      let stderrBytes = 0;
 
       proc.stdout.on('data', (chunk: Buffer) => {
-        stdoutChunks.push(chunk);
+        stdoutBytes = this.pushBounded(stdoutChunks, stdoutBytes, chunk);
         for (const line of chunk.toString().split('\n')) {
           if (line.trim()) onLog('stdout', line);
         }
       });
 
       proc.stderr.on('data', (chunk: Buffer) => {
-        stderrChunks.push(chunk);
+        stderrBytes = this.pushBounded(stderrChunks, stderrBytes, chunk);
         for (const line of chunk.toString().split('\n')) {
           if (line.trim()) onLog('stderr', line);
         }
@@ -241,5 +247,31 @@ export class NativeExecutor implements IExecutor {
         resolve({ exitCode: -1, stdout: '', stderr: err.message });
       });
     });
+  }
+
+  private pushBounded(chunks: Buffer[], currentBytes: number, chunk: Buffer): number {
+    if (currentBytes >= this.maxCapturedBytes) return currentBytes;
+
+    const remaining = this.maxCapturedBytes - currentBytes;
+    if (chunk.length <= remaining) {
+      chunks.push(chunk);
+      return currentBytes + chunk.length;
+    }
+
+    chunks.push(chunk.subarray(0, remaining));
+    return this.maxCapturedBytes;
+  }
+
+  private collectFiles(dir: string): string[] {
+    const files: string[] = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        files.push(...this.collectFiles(fullPath));
+      } else if (entry.isFile()) {
+        files.push(fullPath);
+      }
+    }
+    return files;
   }
 }

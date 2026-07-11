@@ -61,7 +61,6 @@ export class DockerExecutor implements IExecutor {
           outputDir: tempOutputDir,
           extraVolumes,
           entrypoint,
-          network: 'bridge',
           env,
           timeout: timeoutMs,
         },

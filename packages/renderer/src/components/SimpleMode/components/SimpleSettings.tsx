@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import type { AppConfig } from '@gui-bridge/shared';
+import { FeedbackSection } from '../../common/FeedbackSection.js';
 
 interface Props {
   theme: 'dark' | 'light';
@@ -81,9 +82,7 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
     const url = provider === 'anthropic'
       ? 'https://console.anthropic.com/settings/keys'
       : 'https://platform.openai.com/api-keys';
-    window.electronAPI.files.showInFinder(url).catch(() => {
-      // fallback: just open as URL via shell
-    });
+    window.electronAPI.app.openExternal(url);
   }
 
   const existingProvider = (config?.llmProvider as Provider) ?? 'anthropic';
@@ -245,6 +244,8 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
             </button>
             <div style={styles.classicNote}>Classic mode gives you the full interface with GitHub search, schema editor, and advanced controls.</div>
           </section>
+
+          <FeedbackSection compact />
         </div>
       </div>
     </>

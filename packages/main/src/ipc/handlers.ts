@@ -204,6 +204,30 @@ function notify(title: string, body: string): void {
   }
 }
 
+function assertSafeExternalUrl(value: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error('Invalid URL.');
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && parsed.protocol !== 'mailto:') {
+    throw new Error('Only http, https, and email links can be opened externally.');
+  }
+
+  return parsed.toString();
+}
+
+function resolveProjectDataPath(projectId: string, ...segments: string[]): string {
+  const root = path.resolve(getProjectsDir());
+  const resolved = path.resolve(root, projectId, ...segments);
+  if (resolved !== root && resolved.startsWith(root + path.sep)) {
+    return resolved;
+  }
+  throw new Error('Invalid project id.');
+}
+
 export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void {
 
   const scriptsDir = getScriptsDir();
@@ -365,11 +389,14 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     IPCChannel.FILE_PICK,
     async (_event, req: FilePickRequest): Promise<FilePickResponse> => {
       const win = getWindow();
-      const result = await dialog.showOpenDialog(win ?? new BrowserWindow(), {
+      const options = {
         title: req.title,
         filters: req.filters,
         properties: req.properties ?? ['openFile'],
-      });
+      };
+      const result = win
+        ? await dialog.showOpenDialog(win, options)
+        : await dialog.showOpenDialog(options);
       return { canceled: result.canceled, filePaths: result.filePaths };
     },
   );
@@ -379,11 +406,14 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     IPCChannel.FILE_SAVE_PICK,
     async (_event, req: FileSavePickRequest): Promise<FileSavePickResponse> => {
       const win = getWindow();
-      const result = await dialog.showSaveDialog(win ?? new BrowserWindow(), {
+      const options = {
         title: req.title,
         defaultPath: req.defaultPath,
         filters: req.filters,
-      });
+      };
+      const result = win
+        ? await dialog.showSaveDialog(win, options)
+        : await dialog.showSaveDialog(options);
       return { canceled: result.canceled, filePath: result.filePath };
     },
   );
@@ -952,7 +982,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     IPCChannel.APP_CONFIRM,
     async (_event, req: AppConfirmRequest): Promise<AppConfirmResponse> => {
       const win = getWindow();
-      const result = await dialog.showMessageBox(win ?? new BrowserWindow(), {
+      const options: Electron.MessageBoxOptions = {
         type: 'question',
         buttons: [req.confirmLabel ?? 'Confirm', 'Cancel'],
         defaultId: 0,
@@ -960,7 +990,10 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
         title: req.title,
         message: req.message,
         detail: req.detail,
-      });
+      };
+      const result = win
+        ? await dialog.showMessageBox(win, options)
+        : await dialog.showMessageBox(options);
       return { confirmed: result.response === 0 };
     },
   );
@@ -977,7 +1010,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
 
   // ── app:openExternal ──────────────────────────────────────────────────
   ipcMain.handle(IPCChannel.APP_OPEN_EXTERNAL, async (_event, url: string): Promise<void> => {
-    await shell.openExternal(url);
+    await shell.openExternal(assertSafeExternalUrl(url));
   });
 
   // ── folder:scan ───────────────────────────────────────────────────────
@@ -1111,7 +1144,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
         );
 
         // Persist the improved schema so it loads correctly next time
-        const schemaPath = path.join(getProjectsDir(), req.projectId, 'schema.json');
+        const schemaPath = resolveProjectDataPath(req.projectId, 'schema.json');
         fs.mkdirSync(path.dirname(schemaPath), { recursive: true });
         fs.writeFileSync(schemaPath, JSON.stringify(refined, null, 2), 'utf8');
 
@@ -1196,7 +1229,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
         }
 
         // Persist updated schema
-        const schemaPath = path.join(getProjectsDir(), req.projectId, 'schema.json');
+        const schemaPath = resolveProjectDataPath(req.projectId, 'schema.json');
         fs.mkdirSync(path.dirname(schemaPath), { recursive: true });
         fs.writeFileSync(schemaPath, JSON.stringify(updatedSchema, null, 2), 'utf8');
 

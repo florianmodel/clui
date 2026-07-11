@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, shell } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -18,6 +18,10 @@ let mainWindow: BrowserWindow | null = null;
 
 function getWindow(): BrowserWindow | null {
   return mainWindow;
+}
+
+function canOpenExternally(url: string): boolean {
+  return url.startsWith('https://') || url.startsWith('http://') || url.startsWith('mailto:');
 }
 
 function createWindow(): void {
@@ -48,6 +52,22 @@ function createWindow(): void {
       path.join(__dirname, '../../renderer/dist/index.html'),
     );
   }
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (canOpenExternally(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const currentUrl = mainWindow?.webContents.getURL();
+    if (url === currentUrl) return;
+    event.preventDefault();
+    if (canOpenExternally(url)) {
+      void shell.openExternal(url);
+    }
+  });
 
   // Save window bounds on close
   mainWindow.on('close', () => {

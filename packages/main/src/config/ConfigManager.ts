@@ -43,7 +43,14 @@ export class ConfigManager {
     const encrypted = this.encryptKeys(updated);
     const configDir = path.dirname(this.configPath);
     fs.mkdirSync(configDir, { recursive: true });
-    fs.writeFileSync(this.configPath, JSON.stringify(encrypted, null, 2), 'utf8');
+    const tmpPath = `${this.configPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(encrypted, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, this.configPath);
+    try {
+      fs.chmodSync(this.configPath, 0o600);
+    } catch {
+      // Non-POSIX filesystems may not support chmod; atomic write already succeeded.
+    }
   }
 
   hasApiKey(): boolean {

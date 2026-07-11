@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import type {
   ProjectMeta,
@@ -21,6 +21,10 @@ import { TemplateRegistry } from '../registry/index.js';
 import { KnownToolRegistry, NativeInstallManager } from '../native/index.js';
 import type { KnownToolEntry } from '../native/KnownToolRegistry.js';
 import { getProjectsDir } from '../paths.js';
+
+const execFileAsync = promisify(execFile);
+const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const REPO_RE = /^[A-Za-z0-9._-]+$/;
 
 export class ProjectManager {
   private projectsDir: string;
@@ -55,6 +59,10 @@ export class ProjectManager {
     llmClient: ILLMClient | null,
     onProgress: (event: InstallProgressEvent) => void,
   ): Promise<ProjectMeta> {
+    if (!OWNER_RE.test(owner) || !REPO_RE.test(repo) || repo === '.' || repo === '..') {
+      throw new Error('Invalid GitHub repository identifier.');
+    }
+
     const projectId = `${owner}--${repo}`;
     const imageTag = `gui-bridge-${projectId}`.toLowerCase();
     const knownEntry = KnownToolRegistry.lookup(projectId);
@@ -82,7 +90,7 @@ export class ProjectManager {
         // Found a pre-generated schema — skip analyze + LLM
         send('registry', 'Found community template — skipping AI generation ✓');
 
-        const schemaPath = path.join(this.projectsDir, projectId, 'schema.json');
+        const schemaPath = path.join(this.getProjectDir(projectId), 'schema.json');
         fs.mkdirSync(path.dirname(schemaPath), { recursive: true });
         fs.writeFileSync(schemaPath, JSON.stringify(registryHit.schema, null, 2), 'utf8');
 
@@ -201,7 +209,7 @@ export class ProjectManager {
         send('generating', 'Generating interface with AI…');
         try {
           const { schema } = await llmClient.generateUISchema(dump, schemaImageKey);
-          schemaPath = path.join(this.projectsDir, projectId, 'schema.json');
+          schemaPath = path.join(this.getProjectDir(projectId), 'schema.json');
           fs.mkdirSync(path.dirname(schemaPath), { recursive: true });
           fs.writeFileSync(schemaPath, JSON.stringify(schema, null, 2), 'utf8');
           status = 'ready';
@@ -296,7 +304,7 @@ export class ProjectManager {
       : meta.dockerImage;
     const { schema } = await llmClient.generateUISchema(dump, schemaImageKey);
 
-    const schemaPath = path.join(this.projectsDir, projectId, 'schema.json');
+    const schemaPath = path.join(this.getProjectDir(projectId), 'schema.json');
     fs.mkdirSync(path.dirname(schemaPath), { recursive: true });
     fs.writeFileSync(schemaPath, JSON.stringify(schema, null, 2), 'utf8');
 
@@ -327,8 +335,8 @@ export class ProjectManager {
   }
 
   getMeta(projectId: string): ProjectMeta | null {
-    const metaPath = path.join(this.projectsDir, projectId, 'meta.json');
     try {
+      const metaPath = path.join(this.getProjectDir(projectId), 'meta.json');
       return JSON.parse(fs.readFileSync(metaPath, 'utf8')) as ProjectMeta;
     } catch {
       return null;
@@ -374,7 +382,7 @@ export class ProjectManager {
       await this.docker.removeImage(meta.dockerImage);
     }
 
-    const projectDir = path.join(this.projectsDir, projectId);
+    const projectDir = this.getProjectDir(projectId);
     if (fs.existsSync(projectDir)) {
       // Use the cloner's forceRemove (shell rm -rf) instead of fs.rmSync, which can
       // throw ENOTEMPTY on macOS when Spotlight/fsevents holds a handle in .git/hooks.
@@ -384,7 +392,7 @@ export class ProjectManager {
 
   openFolder(projectId: string): string | null {
     const meta = this.getMeta(projectId);
-    return meta ? path.join(this.projectsDir, projectId) : null;
+    return meta ? this.getProjectDir(projectId) : null;
   }
 
   /** Check whether the upstream repo has new commits since the last install. */
@@ -392,10 +400,13 @@ export class ProjectManager {
     const meta = this.getMeta(projectId);
     if (!meta?.repoDir) return { hasUpdate: false, behindBy: 0 };
 
-    const execAsync = promisify(exec);
     try {
-      await execAsync('git fetch origin --quiet', { cwd: meta.repoDir });
-      const { stdout } = await execAsync('git rev-list HEAD..origin/HEAD --count', { cwd: meta.repoDir });
+      await execFileAsync('git', ['fetch', 'origin', '--quiet'], { cwd: meta.repoDir, timeout: 60_000 });
+      const { stdout } = await execFileAsync(
+        'git',
+        ['rev-list', 'HEAD..origin/HEAD', '--count'],
+        { cwd: meta.repoDir, timeout: 15_000 },
+      );
       const behindBy = parseInt(stdout.trim(), 10) || 0;
       return { hasUpdate: behindBy > 0, behindBy };
     } catch {
@@ -415,10 +426,8 @@ export class ProjectManager {
     const send = (stage: InstallProgressEvent['stage'], message: string) =>
       onProgress({ projectId, stage, message });
 
-    const execAsync = promisify(exec);
-
     send('cloning', 'Pulling latest changes…');
-    await execAsync('git pull origin --ff-only', { cwd: meta.repoDir });
+    await execFileAsync('git', ['pull', 'origin', '--ff-only'], { cwd: meta.repoDir, timeout: 60_000 });
 
     const stack = StackDetector.detect(meta.repoDir);
     const knownEntry = KnownToolRegistry.lookup(projectId);
@@ -450,7 +459,7 @@ export class ProjectManager {
       : meta.dockerImage;
     const { schema } = await llmClient.generateUISchema(dump, schemaImageKey);
 
-    const schemaPath = path.join(this.projectsDir, projectId, 'schema.json');
+    const schemaPath = path.join(this.getProjectDir(projectId), 'schema.json');
     fs.mkdirSync(path.dirname(schemaPath), { recursive: true });
     fs.writeFileSync(schemaPath, JSON.stringify(schema, null, 2), 'utf8');
 
@@ -469,9 +478,18 @@ export class ProjectManager {
   }
 
   private saveMeta(meta: ProjectMeta): void {
-    const dir = path.join(this.projectsDir, meta.projectId);
+    const dir = this.getProjectDir(meta.projectId);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8');
+  }
+
+  private getProjectDir(projectId: string): string {
+    const root = path.resolve(this.projectsDir);
+    const resolved = path.resolve(root, projectId);
+    if (resolved !== root && resolved.startsWith(root + path.sep)) {
+      return resolved;
+    }
+    throw new Error('Invalid project id.');
   }
 
   private buildAnalyzerCommand(
