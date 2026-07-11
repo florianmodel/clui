@@ -6,6 +6,14 @@ import type { InputBinding, ResolvedExecution } from '@gui-bridge/shared';
 import type { ExecutionResult, LogCallback } from '../docker/DockerManager.js';
 import type { IExecutor, ExecuteOptions, CaptureResult } from './IExecutor.js';
 
+function executionEnvironment(extra?: Record<string, string>): NodeJS.ProcessEnv {
+  const allowed = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'SHELL'];
+  return {
+    ...Object.fromEntries(allowed.flatMap((key) => process.env[key] ? [[key, process.env[key]]] : [])),
+    ...(extra ?? {}),
+  };
+}
+
 /**
  * Executor strategy that runs commands directly on the host OS.
  * No Docker required. Used for known tools installed via Homebrew/pip/npm/cargo.
@@ -98,7 +106,7 @@ export class NativeExecutor implements IExecutor {
       }
 
       const proc = spawn(executable, args, {
-        env: { ...process.env, ...(opts.env ?? {}) },
+        env: executionEnvironment(opts.env),
       });
       this.activeProcess = proc;
 
@@ -198,10 +206,10 @@ export class NativeExecutor implements IExecutor {
     return new Promise((resolve) => {
       const proc = execution.mode === 'shell'
         ? spawn('sh', ['-lc', execution.shellScript ?? ''], {
-            env: { ...process.env, ...(opts.env ?? {}) },
+            env: executionEnvironment(opts.env),
           })
         : spawn(execution.executable ?? '', execution.args ?? [], {
-            env: { ...process.env, ...(opts.env ?? {}) },
+            env: executionEnvironment(opts.env),
           });
 
       this.activeProcess = proc;

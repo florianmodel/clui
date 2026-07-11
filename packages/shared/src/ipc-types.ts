@@ -364,7 +364,38 @@ export interface GithubSearchResponse {
 
 // ── Project management ─────────────────────────────────────────────────────
 
-export type ProjectStatus = 'ready' | 'no-schema' | 'error';
+export type ProjectStatus = 'installing' | 'ready' | 'no-schema' | 'error' | 'unsupported';
+export type SupportTier = 'verified' | 'compatible' | 'experimental' | 'unsupported';
+export type VerificationCheckStatus = 'passed' | 'failed' | 'skipped';
+
+export interface VerificationCheck {
+  id: string;
+  label: string;
+  status: VerificationCheckStatus;
+  detail: string;
+}
+
+export interface VerificationReport {
+  verifiedAt: string;
+  executableReady: boolean;
+  schemaValid: boolean;
+  runnableWorkflowCount: number;
+  checks: VerificationCheck[];
+}
+
+export type InstallStage = 'cloning' | 'detecting' | 'registry' | 'installing' | 'building' | 'analyzing' | 'generating' | 'verifying' | 'complete' | 'error';
+
+export interface InstallState {
+  projectId: string;
+  stage: InstallStage;
+  message: string;
+  startedAt: string;
+  updatedAt: string;
+  completedStages: InstallStage[];
+  retryable: boolean;
+  errorCategory?: 'network' | 'runtime' | 'analysis' | 'generation' | 'verification' | 'filesystem' | 'unknown';
+  error?: string;
+}
 
 export interface ProjectMeta {
   projectId: string;  // "{owner}--{repo}"
@@ -377,6 +408,9 @@ export interface ProjectMeta {
   installedAt: string;
   dockerImage: string;
   status: ProjectStatus;
+  supportTier?: SupportTier;
+  supportReason?: string;
+  verification?: VerificationReport;
   error?: string;
   repoDir: string;
   /** Absolute path to schema.json, if generated */
@@ -397,7 +431,7 @@ export interface ProjectMeta {
 
 export interface InstallProgressEvent {
   projectId: string;
-  stage: 'cloning' | 'detecting' | 'registry' | 'installing' | 'building' | 'analyzing' | 'generating' | 'complete' | 'error';
+  stage: InstallStage;
   message: string;
 }
 

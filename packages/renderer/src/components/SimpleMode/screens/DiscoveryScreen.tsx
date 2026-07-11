@@ -5,6 +5,7 @@ import {
   friendlyProjectName,
   getToolIconForRepo,
 } from '@gui-bridge/shared';
+import { SupportBadge } from '../../common/SupportBadge.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -82,7 +83,7 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
     }
   }
 
-  function handleUse(card: ResultCard) {
+  async function handleUse(card: ResultCard) {
     const projectId = `${card.owner}--${card.repo}`;
     const existing = installedProjects.find((p) => p.projectId === projectId);
 
@@ -91,6 +92,15 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
       return;
     }
 
+    if (source === 'llm') {
+      const confirmation = await window.electronAPI.dialog.confirm({
+        title: 'Try an experimental tool?',
+        message: `${card.owner}/${card.repo} is not in CLUI's curated library yet.`,
+        detail: 'CLUI will inspect it, generate an interface, and run compatibility checks. Installation or workflows may fail. Review the generated actions before using sensitive files.',
+        confirmLabel: 'Try experimental tool',
+      });
+      if (!confirmation.confirmed) return;
+    }
     setInstallingId(projectId);
     onInstall(card.owner, card.repo, friendlyProjectName(card.repo));
   }
@@ -136,6 +146,10 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
                         <div style={styles.cardSlug}>{card.owner}/{card.repo}</div>
                       </div>
                       {isInstalled && <span style={styles.installedBadge}>Installed</span>}
+                      <SupportBadge
+                        tier={existing?.supportTier ?? (source === 'local' ? 'compatible' : 'experimental')}
+                        title={existing?.supportReason ?? (source === 'local' ? 'Curated recommendation with a known installation recipe.' : 'AI recommendation; compatibility is checked during setup.')}
+                      />
                     </div>
                     <div style={styles.cardDesc}>{card.description}</div>
                     {card.why && (

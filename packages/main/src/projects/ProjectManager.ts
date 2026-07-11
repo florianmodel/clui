@@ -21,6 +21,9 @@ import { TemplateRegistry } from '../registry/index.js';
 import { KnownToolRegistry, NativeInstallManager } from '../native/index.js';
 import type { KnownToolEntry } from '../native/KnownToolRegistry.js';
 import { getProjectsDir } from '../paths.js';
+import { ExecutorRouter } from '../executor/ExecutorRouter.js';
+import { InstallStateStore } from './InstallStateStore.js';
+import { WorkflowVerifier } from './WorkflowVerifier.js';
 
 const execFileAsync = promisify(execFile);
 const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
@@ -33,6 +36,9 @@ export class ProjectManager {
   private docker: DockerManager;
   private registry: TemplateRegistry;
   private nativeInstall: NativeInstallManager;
+  private installState = new InstallStateStore();
+  private verifier = new WorkflowVerifier();
+  private executorRouter: ExecutorRouter;
 
   constructor(docker: DockerManager, private scriptsDir: string) {
     this.docker = docker;
@@ -41,6 +47,7 @@ export class ProjectManager {
     this.imageBuilder = new ImageBuilder();
     this.registry = new TemplateRegistry();
     this.nativeInstall = new NativeInstallManager();
+    this.executorRouter = new ExecutorRouter(docker);
   }
 
   /**
@@ -70,7 +77,10 @@ export class ProjectManager {
     const send = (
       stage: InstallProgressEvent['stage'],
       message: string,
-    ) => onProgress({ projectId, stage, message });
+    ) => {
+      this.installState.update(projectId, stage, message);
+      onProgress({ projectId, stage, message });
+    };
 
     try {
       // Step 1: Clone
@@ -105,7 +115,7 @@ export class ProjectManager {
           });
         }
 
-        const meta: ProjectMeta = {
+        let meta: ProjectMeta = {
           projectId,
           owner,
           repo,
@@ -123,8 +133,11 @@ export class ProjectManager {
           analyzerCommand: this.buildAnalyzerCommand(stack, knownEntry),
         };
 
+        send('verifying', 'Running compatibility checks…');
+        meta = await this.verifyAndClassify(meta, registryHit.schema, !!knownEntry, registryHit.fixtureTested);
+
         this.saveMeta(meta);
-        send('complete', 'Ready to use! (community template)');
+        send('complete', meta.supportTier === 'unsupported' ? 'Installed, but verification found compatibility problems.' : `Ready to use! (${meta.supportTier === 'verified' ? 'Verified' : 'Compatible'} template)`);
         return meta;
       }
 
@@ -224,7 +237,7 @@ export class ProjectManager {
       }
 
       // Step 6: Save project metadata
-      const meta: ProjectMeta = {
+      let meta: ProjectMeta = {
         projectId,
         owner,
         repo,
@@ -249,12 +262,22 @@ export class ProjectManager {
         } : {}),
       };
 
+      if (schemaPath) {
+        const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8')) as UISchema;
+        send('verifying', 'Checking the generated workflows…');
+        meta = await this.verifyAndClassify(meta, schema, !!knownEntry);
+      } else {
+        meta.supportTier = knownEntry ? 'compatible' : 'experimental';
+        meta.supportReason = 'Installation is available, but workflows have not been generated or verified yet.';
+      }
+
       this.saveMeta(meta);
-      send('complete', 'Ready to use!');
+      send('complete', meta.supportTier === 'unsupported' ? 'Installed, but generated workflows need attention.' : 'Ready to use!');
       return meta;
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      send('error', `Installation failed: ${msg}`);
+      this.installState.fail(projectId, msg, this.classifyInstallError(msg));
+      onProgress({ projectId, stage: 'error', message: `Installation failed: ${msg}` });
 
       // Save failed meta so we can show the error in the library
       const failedMeta: ProjectMeta = {
@@ -268,6 +291,8 @@ export class ProjectManager {
         installedAt: new Date().toISOString(),
         dockerImage: `gui-bridge-${projectId}`.toLowerCase(),
         status: 'error',
+        supportTier: 'unsupported',
+        supportReason: 'Installation did not complete successfully.',
         error: msg,
         repoDir: this.cloner.getProjectDir(projectId) + '/repo',
       };
@@ -285,8 +310,10 @@ export class ProjectManager {
     const meta = this.getMeta(projectId);
     if (!meta) throw new Error(`Project "${projectId}" not found`);
 
-    const send = (stage: InstallProgressEvent['stage'], message: string) =>
+    const send = (stage: InstallProgressEvent['stage'], message: string) => {
+      this.installState.update(projectId, stage, message);
       onProgress({ projectId, stage, message });
+    };
 
     send('analyzing', 'Analyzing CLI interface…');
     let dump;
@@ -309,12 +336,14 @@ export class ProjectManager {
     fs.writeFileSync(schemaPath, JSON.stringify(schema, null, 2), 'utf8');
 
     // Update meta
-    const updatedMeta: ProjectMeta = {
+    let updatedMeta: ProjectMeta = {
       ...meta,
       status: 'ready',
       schemaPath,
       schemaSource: 'llm',
     };
+    send('verifying', 'Checking the generated workflows…');
+    updatedMeta = await this.verifyAndClassify(updatedMeta, schema, !!KnownToolRegistry.lookup(projectId));
     this.saveMeta(updatedMeta);
     send('complete', 'Interface ready!');
 
@@ -328,7 +357,7 @@ export class ProjectManager {
     for (const entry of fs.readdirSync(this.projectsDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const meta = this.getMeta(entry.name);
-      if (meta) projects.push(meta);
+      if (meta) projects.push(this.withLegacySupportTier(meta));
     }
 
     return projects.sort((a, b) => b.installedAt.localeCompare(a.installedAt));
@@ -337,7 +366,7 @@ export class ProjectManager {
   getMeta(projectId: string): ProjectMeta | null {
     try {
       const metaPath = path.join(this.getProjectDir(projectId), 'meta.json');
-      return JSON.parse(fs.readFileSync(metaPath, 'utf8')) as ProjectMeta;
+      return this.withLegacySupportTier(JSON.parse(fs.readFileSync(metaPath, 'utf8')) as ProjectMeta);
     } catch {
       return null;
     }
@@ -423,8 +452,10 @@ export class ProjectManager {
     const meta = this.getMeta(projectId);
     if (!meta) throw new Error(`Project "${projectId}" not found`);
 
-    const send = (stage: InstallProgressEvent['stage'], message: string) =>
+    const send = (stage: InstallProgressEvent['stage'], message: string) => {
+      this.installState.update(projectId, stage, message);
       onProgress({ projectId, stage, message });
+    };
 
     send('cloning', 'Pulling latest changes…');
     await execFileAsync('git', ['pull', 'origin', '--ff-only'], { cwd: meta.repoDir, timeout: 60_000 });
@@ -463,7 +494,7 @@ export class ProjectManager {
     fs.mkdirSync(path.dirname(schemaPath), { recursive: true });
     fs.writeFileSync(schemaPath, JSON.stringify(schema, null, 2), 'utf8');
 
-    const updatedMeta: ProjectMeta = {
+    let updatedMeta: ProjectMeta = {
       ...meta,
       status: 'ready',
       schemaPath,
@@ -471,8 +502,10 @@ export class ProjectManager {
       analyzerCommand,
       installedAt: new Date().toISOString(),
     };
+    send('verifying', 'Re-checking compatibility after the update…');
+    updatedMeta = await this.verifyAndClassify(updatedMeta, schema, !!knownEntry);
     this.saveMeta(updatedMeta);
-    send('complete', 'Updated!');
+    send('complete', updatedMeta.supportTier === 'unsupported' ? 'Updated, but compatibility checks need attention.' : 'Updated!');
 
     return schema;
   }
@@ -481,6 +514,40 @@ export class ProjectManager {
     const dir = this.getProjectDir(meta.projectId);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8');
+  }
+
+  private async verifyAndClassify(meta: ProjectMeta, schema: UISchema, knownTool: boolean, fixtureAttested = false): Promise<ProjectMeta> {
+    const executor = await this.executorRouter.forProject(meta);
+    const verification = await this.verifier.verify(schema, executor, meta.analyzerCommand, fixtureAttested);
+    const support = this.verifier.assignTier(meta, verification, knownTool);
+    return {
+      ...meta,
+      status: support.tier === 'unsupported' ? 'unsupported' : meta.status,
+      supportTier: support.tier,
+      supportReason: support.reason,
+      verification,
+    };
+  }
+
+  private classifyInstallError(message: string): 'network' | 'runtime' | 'analysis' | 'generation' | 'filesystem' | 'unknown' {
+    const value = message.toLowerCase();
+    if (/network|fetch|clone|github|timeout|enotfound/.test(value)) return 'network';
+    if (/docker|homebrew|pip|npm|cargo|install/.test(value)) return 'runtime';
+    if (/analy|help|entrypoint/.test(value)) return 'analysis';
+    if (/schema|ai|model|api key|generat/.test(value)) return 'generation';
+    if (/enoent|eacces|permission|disk|filesystem/.test(value)) return 'filesystem';
+    return 'unknown';
+  }
+
+  private withLegacySupportTier(meta: ProjectMeta): ProjectMeta {
+    if (meta.supportTier) return meta;
+    return {
+      ...meta,
+      supportTier: meta.schemaSource === 'registry' ? 'compatible' : 'experimental',
+      supportReason: meta.schemaSource === 'registry'
+        ? 'Curated community template installed before fixture attestations were introduced.'
+        : 'Installed before compatibility reports were introduced; re-generate or update to verify.',
+    };
   }
 
   private getProjectDir(projectId: string): string {

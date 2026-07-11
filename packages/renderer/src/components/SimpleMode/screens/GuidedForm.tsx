@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import type { UISchema, Step, ExecLogEvent, ExecCompleteEvent } from '@gui-bridge/shared';
+import type { UISchema, Step, ExecLogEvent, ExecCompleteEvent, ProjectMeta } from '@gui-bridge/shared';
 import { buildCommand } from '@gui-bridge/shared';
 import { DragDropFile } from '../components/DragDropFile.js';
+import { SupportBadge } from '../../common/SupportBadge.js';
 
 interface Props {
   schema: UISchema;
@@ -50,11 +51,13 @@ export function GuidedForm({ schema, projectId, schemaSource, initialValues, con
   const [fixStatus, setFixStatus] = useState<'idle' | 'thinking' | 'done'>('idle');
   const [fixMsg, setFixMsg] = useState('');
   const [currentWorkflow, setCurrentWorkflow] = useState(workflow);
+  const [projectMeta, setProjectMeta] = useState<ProjectMeta | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const errorOutputRef = useRef('');
   const isRunningRef = useRef(false);
   const activeRunIdRef = useRef<string | null>(null);
+  const trustConfirmedRef = useRef(false);
 
   const currentStep = visibleSteps[stepIndex];
   const isLast = stepIndex === visibleSteps.length - 1;
@@ -65,6 +68,10 @@ export function GuidedForm({ schema, projectId, schemaSource, initialValues, con
     setCurrentWorkflow(workflow);
     setStepIndex(0);
   }, [workflow, initialValues]);
+
+  useEffect(() => {
+    void window.electronAPI.projects.get({ projectId }).then((result) => setProjectMeta(result.meta ?? null));
+  }, [projectId]);
 
   // Focus text inputs on step change
   useEffect(() => {
@@ -139,6 +146,20 @@ export function GuidedForm({ schema, projectId, schemaSource, initialValues, con
 
   async function handleRun(wf = currentWorkflow) {
     if (isRunningRef.current) return; // prevent double-invocation
+    if (!trustConfirmedRef.current) {
+      const project = await window.electronAPI.projects.get({ projectId });
+      const tier = project.meta?.supportTier ?? (schemaSource === 'registry' ? 'verified' : 'experimental');
+      if (tier === 'experimental' || tier === 'unsupported') {
+        const confirmation = await window.electronAPI.dialog.confirm({
+          title: tier === 'unsupported' ? 'This workflow needs attention' : 'Run an experimental workflow?',
+          message: project.meta?.supportReason ?? 'This interface was generated automatically and has not been fixture-tested by CLUI.',
+          detail: `CLUI will run “${wf.name}” ${project.meta?.executionMode === 'native' ? 'directly on your Mac' : 'inside its local container'}. Only continue with files you can replace or recover.`,
+          confirmLabel: tier === 'unsupported' ? 'Run anyway' : 'Run workflow',
+        });
+        if (!confirmation.confirmed) return;
+      }
+      trustConfirmedRef.current = true;
+    }
     isRunningRef.current = true;
     setRunState('running');
     setRunError('');
@@ -352,11 +373,10 @@ export function GuidedForm({ schema, projectId, schemaSource, initialValues, con
             ←
           </button>
           <div style={styles.toolName}>{schema.projectName}</div>
-          {schemaSource === 'registry' && (
-            <span style={styles.communityBadge} title="Schema sourced from the community registry">
-              Community template
-            </span>
-          )}
+          <SupportBadge
+            tier={projectMeta?.supportTier ?? (schemaSource === 'registry' ? 'compatible' : 'experimental')}
+            title={projectMeta?.supportReason}
+          />
           <div style={{ flex: 1 }} />
         </div>
 

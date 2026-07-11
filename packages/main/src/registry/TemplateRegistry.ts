@@ -10,6 +10,8 @@ export interface RegistryHit {
   schema: UISchema;
   /** The commit SHA the schema was generated from (from _registryMeta). */
   commitSha: string;
+  /** True only when the registry CI tested representative input/output fixtures. */
+  fixtureTested: boolean;
 }
 
 /**
@@ -49,12 +51,13 @@ export class TemplateRegistry {
     const file = raw as Record<string, unknown>;
     const meta = file['_registryMeta'] as Record<string, unknown>;
     const commitSha = typeof meta['commitSha'] === 'string' ? meta['commitSha'] : '';
+    const fixtureTested = meta['fixtureTested'] === true;
 
     // Build a clean UISchema without _registryMeta
     const { _registryMeta: _stripped, ...schema } = file;
     void _stripped; // explicitly unused
 
-    return { schema: schema as unknown as UISchema, commitSha };
+    return { schema: schema as unknown as UISchema, commitSha, fixtureTested };
   }
 
   /** Structural validation — ensures the file is a usable UISchema with _registryMeta. */

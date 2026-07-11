@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import type { ProjectMeta } from '@gui-bridge/shared';
+import { SupportBadge } from '../../common/SupportBadge.js';
 
 const EXAMPLE_PROMPTS = [
   'Compress a video for the web',
@@ -58,7 +59,7 @@ export function WelcomeScreen({ installedProjects, onIntent, onOpenProject }: Pr
     inputRef.current?.focus();
   }
 
-  const visibleProjects = installedProjects.filter((p) => p.status === 'ready' || p.status === 'no-schema');
+  const visibleProjects = installedProjects.filter((p) => ['ready', 'no-schema', 'unsupported'].includes(p.status));
 
   return (
     <div style={styles.root}>
@@ -143,6 +144,7 @@ export function WelcomeScreen({ installedProjects, onIntent, onOpenProject }: Pr
                     <div style={styles.toolDesc}>
                       {p.status === 'no-schema' ? 'Needs interface generation' : truncate(p.description, 40)}
                     </div>
+                    <SupportBadge tier={p.supportTier} title={p.supportReason} />
                   </div>
                   <span style={{
                     ...styles.toolArrow,

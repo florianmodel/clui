@@ -40,7 +40,7 @@ export function MiniSidebar({ projects, backgroundInstalls, activeProjectId, isF
   const [hovered, setHovered] = useState(false);
   const [hoveredProjectId, setHoveredProjectId] = useState<string | null>(null);
 
-  const visibleProjects = projects.filter((p) => p.status === 'ready' || p.status === 'no-schema');
+  const visibleProjects = projects.filter((p) => ['ready', 'no-schema', 'unsupported'].includes(p.status));
 
   async function handleDelete(projectId: string, repo: string, e: React.MouseEvent) {
     e.stopPropagation(); // don't select the project
@@ -115,13 +115,14 @@ export function MiniSidebar({ projects, backgroundInstalls, activeProjectId, isF
               paddingRight: hovered && hoveredProjectId === p.projectId ? 28 : undefined,
             }}
             onClick={() => onSelectProject(p.projectId)}
-            title={friendlyName(p.repo)}
+            title={`${friendlyName(p.repo)} · ${p.supportTier ?? 'experimental'}${p.supportReason ? ` — ${p.supportReason}` : ''}`}
           >
             <span style={styles.btnIcon}>{getToolIcon(p.repo)}</span>
             {hovered && (
               <span style={styles.btnLabel}>
                 {friendlyName(p.repo)}
                 {p.status === 'no-schema' ? ' · needs UI' : ''}
+                {p.status === 'unsupported' ? ' · needs attention' : ''}
               </span>
             )}
           </button>

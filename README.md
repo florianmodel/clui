@@ -1,8 +1,15 @@
 # CLUI
 
-**Turn any GitHub CLI tool into a point-and-click interface — automatically.**
+**Powerful local file tools, without the command line.**
 
-CLUI lets non-technical users run command-line tools without touching a terminal. Search for any CLI project on GitHub, install it, and the app analyzes its interface using AI to generate a custom GUI. No configuration, no coding.
+CLUI presents proven open-source file tools as small, task-oriented apps. Choose a job such as compressing a video or resizing photos, select your files, and run it locally. Advanced users can still try arbitrary GitHub CLI projects in Experimental mode.
+
+### Support levels
+
+- **Verified** — curated CLUI template with passing representative fixtures and local compatibility checks.
+- **Compatible** — known installation recipe and verified generated workflows.
+- **Experimental** — arbitrary GitHub project with an AI-generated adapter and basic preflight checks.
+- **Needs attention** — installation or verification failed; execution requires an explicit warning.
 
 ![CLUI screenshot placeholder](docs/screenshot.png)
 
@@ -10,9 +17,10 @@ CLUI lets non-technical users run command-line tools without touching a terminal
 
 ## How it works
 
-1. **Search** — find any CLI tool on GitHub (or describe what you want and let AI suggest options)
-2. **Install** — CLUI clones the repo and builds a Docker container automatically
-3. **Use** — AI analyzes the CLI and generates a point-and-click interface tailored to that tool
+1. **Describe the job** — say what you want to do with your files.
+2. **Choose a trusted capability** — CLUI prioritizes curated and compatible tools.
+3. **Use a guided mini-app** — select files, choose simple options, and get local output.
+4. **Experiment when needed** — advanced users can ask CLUI to adapt another GitHub repository.
 
 Every tool runs in an isolated Docker container. No setup, no dependency conflicts, no system pollution.
 

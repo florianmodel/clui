@@ -858,7 +858,10 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
           sendProgress,
         );
 
-        notify(`${req.owner}/${req.repo} ready`, 'Tool installed and ready to use.');
+        notify(
+          `${req.owner}/${req.repo} ${meta.supportTier === 'unsupported' ? 'needs attention' : 'ready'}`,
+          meta.supportTier === 'unsupported' ? (meta.supportReason ?? 'Compatibility checks failed.') : `Installed as ${meta.supportTier ?? 'experimental'}.`,
+        );
         return { ok: true, meta };
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);

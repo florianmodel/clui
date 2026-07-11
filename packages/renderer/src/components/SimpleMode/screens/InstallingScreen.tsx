@@ -9,6 +9,7 @@ const STAGE_LABELS: Record<string, string> = {
   building:   'Setting up environment…',
   analyzing:  'Learning the tool…',
   generating: 'Creating your interface…',
+  verifying:   'Verifying workflows…',
   complete:   'All set!',
   error:      'Setup failed',
 };
@@ -21,6 +22,7 @@ const STAGE_PROGRESS: Record<string, number> = {
   building:   55,
   analyzing:  75,
   generating: 90,
+  verifying:   96,
   complete:   100,
   error:      0,
 };
@@ -39,11 +41,14 @@ export function InstallingScreen({ owner, repo, projectName, onComplete, onBack 
   const [message, setMessage] = useState('Starting…');
   const [isError, setIsError] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [attempt, setAttempt] = useState(0);
 
   const progress = STAGE_PROGRESS[stage] ?? 50;
   const label = STAGE_LABELS[stage] ?? message;
 
   useEffect(() => {
+    setIsError(false);
+    setErrorMessage('');
     // Fresh install or schema generation for an already-installed project with no UI yet
     void window.electronAPI.projects.get({ projectId }).then((existing) => {
       if (existing.ok && existing.meta?.status === 'no-schema') {
@@ -80,7 +85,7 @@ export function InstallingScreen({ owner, repo, projectName, onComplete, onBack 
     });
 
     return cleanup;
-  }, []);
+  }, [attempt]);
 
   return (
     <div style={styles.root}>
@@ -93,6 +98,9 @@ export function InstallingScreen({ owner, repo, projectName, onComplete, onBack 
             <div style={styles.errorIcon}>⚠️</div>
             <div style={styles.errorTitle}>Setup failed</div>
             <div style={styles.errorDesc}>{errorMessage}</div>
+            <button type="button" style={styles.primaryBtn} onClick={() => setAttempt((value) => value + 1)}>
+              Retry setup
+            </button>
             <button type="button" style={styles.backBtn} onClick={onBack}>
               ← Go back
             </button>
@@ -212,5 +220,9 @@ const styles: Record<string, React.CSSProperties> = {
     border: '1px solid var(--border)', background: 'transparent',
     color: 'var(--text)', fontSize: 13, fontWeight: 600, cursor: 'pointer',
     fontFamily: 'inherit',
+  },
+  primaryBtn: {
+    padding: '10px 20px', borderRadius: 10, border: 'none', background: 'var(--accent)',
+    color: 'var(--bg)', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
   },
 };
