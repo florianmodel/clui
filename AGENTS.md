@@ -22,72 +22,80 @@
 ```
 clui/                              # repo root (also Electron app root — "main" in root package.json)
 ├── AGENTS.md                      # This file
-├── ARCHITECTURE.md                # Full architecture doc
-├── CHUNK_1.md                     # Chunk 1 spec (done)
+├── CHANGELOG.md                   # Release notes incl. security rationale
+├── README.md                      # User-facing docs
 ├── package.json                   # Root workspace + dev/build scripts
 ├── tsconfig.json                  # Project-references config
-├── .gitignore
 ├── packages/
-│   ├── main/                      # Electron main process
+│   ├── main/                      # Electron main process (vitest tests live beside sources in __tests__/)
 │   │   ├── build.mjs              # esbuild bundler (outputs dist/index.js + dist/preload.js)
-│   │   ├── src/
-│   │   │   ├── index.ts           # Electron entry (BrowserWindow, loads Vite dev server in dev)
-│   │   │   ├── preload.ts         # contextBridge API exposed to renderer
-│   │   │   ├── paths.ts           # Central path helper (userData, projects, scripts dirs)
-│   │   │   ├── docker/
-│   │   │   │   └── DockerManager.ts   # dockerode wrapper
-│   │   │   ├── executor/
-│   │   │   │   ├── IExecutor.ts        # Strategy interface
-│   │   │   │   ├── DockerExecutor.ts   # Runs commands in Docker containers
-│   │   │   │   ├── NativeExecutor.ts   # Runs commands via child_process (no Docker)
-│   │   │   │   ├── ExecutorRouter.ts   # Picks Docker or Native based on ProjectMeta
-│   │   │   │   └── ExecutorBridge.ts   # buildCommand + collectInputFiles
-│   │   │   ├── native/
-│   │   │   │   ├── KnownToolRegistry.ts  # 14 known tools with brew/pip/npm install cmds
-│   │   │   │   └── NativeInstallManager.ts # Detects + runs Homebrew/pip/npm/cargo installs
-│   │   │   └── ipc/
-│   │   │       └── handlers.ts    # ipcMain.handle registrations
-│   │   └── package.json
+│   │   └── src/
+│   │       ├── index.ts           # Electron entry: windows, permission handlers, legacy-data migration
+│   │       ├── menu.ts            # Application menu
+│   │       ├── preload.ts         # contextBridge API exposed to renderer (+ drop-path capture)
+│   │       ├── paths.ts           # Central path helpers (userData, projects, scripts dirs)
+│   │       ├── ErrorLogger.ts     # Owner-only error log (0600), capped records
+│   │       ├── analyzer/          # CLI introspection + LLM UI generation
+│   │       │   ├── Analyzer.ts, NativeAnalyzer.ts, StackDetector.ts, ReadmeParser.ts
+│   │       │   ├── LLMClient.ts, OpenAIClient.ts, MockLLMClient (via LLMClient.ts), models.ts
+│   │       │   ├── SchemaCache.ts        # Per-project schema/dump cache (atomic-ish writes)
+│   │       │   ├── SchemaValidator.ts    # Structure + STEP_ID_PATTERN + findDangerousWorkflowIds()
+│   │       │   ├── prompts/              # generate-schema, fix-command, diagnose-error, …
+│   │       │   └── introspectors/        # HelpParser, ArgparseIntrospector, ClickIntrospector
+│   │       ├── config/
+│   │       │   └── ConfigManager.ts      # safeStorage-encrypted secrets ("encryptedSecrets"), atomic 0600 writes
+│   │       ├── docker/
+│   │       │   ├── DockerManager.ts      # dockerode wrapper; NetworkMode none, Memory/CPU/PidsLimit caps
+│   │       │   ├── ImageBuilder.ts, DockerHealthMonitor.ts
+│   │       ├── errors/GUIBridgeError.ts
+│   │       ├── executor/
+│   │       │   ├── IExecutor.ts, ExecutorRouter.ts, ExecutorBridge.ts
+│   │       │   ├── DockerExecutor.ts, NativeExecutor.ts
+│   │       │   └── binding-guard.ts      # Execution-boundary step-id backstop
+│   │       ├── finder/                   # Finder mode: Folder/FileContextService, FolderActionRunner, recents
+│   │       ├── github/
+│   │       │   ├── GitHubClient.ts       # api.github.com search + exact-repo lookup
+│   │       │   └── ProjectCloner.ts      # Validated clone into projects dir (assertInsideProjectsDir)
+│   │       ├── ipc/handlers.ts           # All ipcMain.handle registrations (~1700 lines)
+│   │       ├── native/
+│   │       │   ├── KnownToolRegistry.ts  # Known tools with brew/pip/npm install cmds
+│   │       │   └── NativeInstallManager.ts # brew/pip/npm/cargo installs (cancel + timeout, no sudo apt)
+│   │       ├── projects/
+│   │       │   ├── ProjectManager.ts     # Install pipeline, per-project lock, verify-before-write
+│   │       │   ├── InstallStateStore.ts, HistoryStore.ts, WorkflowVerifier.ts
+│   │       ├── registry/TemplateRegistry.ts  # Community schema lookup (validated before use)
+│   │       ├── runtime/SystemPath.ts     # PATH resolution + allowlisted child env
+│   │       ├── voice/VoiceServiceClient.ts   # Loopback-only local transcription service client
+│   │       └── web/
+│   │           ├── WebAppDetector.ts     # package.json heuristics → WebAppDefinition
+│   │           └── WebAppRuntime.ts      # npm ci/install + dev-server lifecycle (consent required upstream)
 │   ├── renderer/                  # React UI (Vite)
 │   │   ├── src/
-│   │   │   ├── App.tsx            # Top bar + two-panel layout (schema picker)
+│   │   │   ├── App.tsx            # Classic two-panel layout + onboarding/settings wiring
 │   │   │   ├── electron.d.ts      # window.electronAPI types
 │   │   │   ├── components/
-│   │   │   │   ├── DynamicGUI/    # Generic schema-driven UI (Chunk 2)
-│   │   │   │   │   ├── DynamicGUI.tsx      # Top-level: header + workflow tabs
-│   │   │   │   │   ├── WorkflowSelector.tsx # Tab switcher
-│   │   │   │   │   ├── WorkflowPanel.tsx    # Form + run button + outputs
-│   │   │   │   │   ├── StepRenderer.tsx     # Maps step.type → input component
-│   │   │   │   │   ├── CommandPreview.tsx   # Expandable command preview
-│   │   │   │   │   ├── index.ts             # Barrel export
-│   │   │   │   │   └── inputs/
-│   │   │   │   │       ├── TextInput.tsx
-│   │   │   │   │       ├── NumberInput.tsx
-│   │   │   │   │       ├── Dropdown.tsx
-│   │   │   │   │       ├── RadioGroup.tsx
-│   │   │   │   │       ├── CheckboxInput.tsx
-│   │   │   │   │       ├── ToggleInput.tsx
-│   │   │   │   │       ├── FileInput.tsx
-│   │   │   │   │       ├── DirectoryInput.tsx
-│   │   │   │   │       └── TextareaInput.tsx
-│   │   │   │   └── LogPanel.tsx   # Scrollable log stream (stdout/stderr/system)
-│   │   │   └── hooks/
-│   │   │       └── useIPC.ts      # useLogEvents / useCompleteEvent hooks
-│   │   ├── index.html
-│   │   └── package.json
-│   └── shared/                    # Shared types (no runtime deps)
-│       ├── src/
-│       │   ├── ipc-types.ts       # IPCChannel enum + request/response types
-│       │   ├── ui-schema.ts       # UISchema types (contract for Chunks 2-4)
-│       │   └── index.ts           # Barrel export
-│       └── package.json
-├── docker/
-│   ├── ffmpeg-test.Dockerfile     # ubuntu:24.04 + ffmpeg (Chunk 1 test image)
-│   └── imagemagick-test.Dockerfile # ubuntu:24.04 + imagemagick (Chunk 2 test image)
-└── schemas/
-    └── examples/
-        ├── ffmpeg.json            # ffmpeg UI schema (2 workflows)
-        └── imagemagick.json       # imagemagick UI schema (2 workflows)
+│   │   │   │   ├── SimpleMode/    # Default UX: MiniSidebar + screens/
+│   │   │   │   │   ├── SimpleApp.tsx         # Screen state machine (sequenced navigation)
+│   │   │   │   │   ├── components/           # MiniSidebar, SimpleSettings, SupportBadge…
+│   │   │   │   │   └── screens/              # Welcome, Discovery, Installing, Compatibility,
+│   │   │   │   │                             # WebApp, Transcription, GuidedForm, ResultScreen,
+│   │   │   │   │                             # Finder*, Setup
+│   │   │   │   ├── DynamicGUI/    # Schema-driven classic UI (WorkflowPanel, StepRenderer, inputs/)
+│   │   │   │   ├── ProjectBrowser/, SchemaReview/, AnalysisProgress/, Settings/, Onboarding/, Setup/
+│   │   │   │   └── common/        # Shared small components
+│   │   │   └── hooks/useIPC.ts    # Log/complete event subscription hooks (return cleanups)
+│   │   └── index.html
+│   └── shared/                    # Shared types + pure logic (no runtime deps, renderer-safe)
+│       └── src/
+│           ├── ipc-types.ts       # IPCChannel enum + request/response types
+│           ├── ui-schema.ts       # UISchema contract (analyzer → renderer)
+│           ├── command-builder.ts # resolveExecution/shellEscape — single source of command truth
+│           ├── discovery-input.ts # parseGitHubRepositoryInput / classifyDiscoveryInput
+│           ├── capability-dump.ts, finder-types.ts, tool-recommendations.ts
+│           └── index.ts           # Barrel export
+├── docker/                        # Test Dockerfiles (ffmpeg, imagemagick)
+├── schemas/examples/              # Bundled example schemas (ffmpeg, imagemagick)
+└── docs/screenshot.png            # README image placeholder
 ```
 
 ## Chunk Status
@@ -139,6 +147,14 @@ npm run build -w packages/main
 - Error messages should be human-readable, not stack traces
 - Every module exports from an `index.ts` barrel file
 
+## Security Invariants (do not regress)
+
+- Schemas from any source (LLM, registry, renderer) are **untrusted input**. New ingestion paths must run `SchemaValidator.validate()` + `findDangerousWorkflowIds()` before persisting; execution paths must re-validate.
+- Step ids must satisfy `STEP_ID_PATTERN`; anything derived from a renderer-supplied project id must go through a prefix-checked path helper (`resolveProjectDataPath`, `getProjectDir`, …) — never raw `path.join` with user input.
+- API keys never cross the IPC boundary in plaintext — extend `maskConfigSecrets` if new secret fields are added.
+- Renderer event subscriptions always return cleanup functions and effects use them (see `useIPC.ts`).
+- Adversarial-input regression tests live beside the guards: `SchemaValidator.security.test.ts`, `binding-guard.test.ts`, `HistoryStore.security.test.ts`. Add matching tests for any new guard.
+
 ## Architecture Decisions Made in Chunk 1
 
 ### IPC pattern
@@ -164,8 +180,18 @@ npm run build -w packages/main
 - Containers run with `NetworkMode: 'none'` (no internet) after image build
 
 ### Security
-- `contextIsolation: true`, `nodeIntegration: false`, `sandbox: false` (sandbox: false needed for `ipcRenderer` in preload)
-- All Node/Electron APIs are accessed exclusively via `contextBridge` in preload
+
+Security model — these invariants were established in a full security review and must be preserved:
+
+- **Window:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`. Deny-by-default `setPermissionRequestHandler` on both the main window and embedded web views. All Node/Electron APIs accessed exclusively via `contextBridge` in preload.
+- **Untrusted schemas:** Anything that becomes a command — LLM output, registry templates, renderer-supplied workflows — is treated as hostile input. `SchemaValidator.validate()` enforces structure and step-id charset (`STEP_ID_PATTERN`: `[A-Za-z0-9_-]{1,64}`); `findDangerousWorkflowIds()` blocks persistence of dangerous shell constructs; `EXEC_SCHEMA_RUN` re-validates at the execution boundary and requires an explicit native-dialog confirmation before running risky workflows.
+- **Path safety:** Every path derived from a renderer-supplied id goes through prefix-checked helpers (`resolveProjectDataPath`, `ProjectManager.getProjectDir`, `HistoryStore.historyPath`, `InstallStateStore.pathFor`, `ProjectCloner.assertInsideProjectsDir`). Step ids reaching executors are re-checked by `executor/binding-guard.ts`. Docker build paths from the renderer are confined by `resolveBuildPath`.
+- **Secrets:** API keys are encrypted at rest with safeStorage (`encryptedSecrets` bundle) and **never returned over IPC** — `CONFIG_GET` masks them; the renderer only sees previews/booleans.
+- **Shell execution:** argv-first everywhere; shell-mode values are POSIX-escaped via `shellEscape`; host paths substituted into pre-escaped scripts are quote-escaped inside `NativeExecutor.rewriteExecution`.
+- **Web apps:** npm lifecycle scripts run only after an explicit consent dialog listing them; embedded web views load loopback http(s) URLs only.
+- **Installs:** install/update/remove serialize per project (`withProjectLock`); native installs support cancel + timeout; non-interactive `sudo apt-get` was deliberately removed.
+
+See `CHANGELOG.md` → "Security hardening" for the full rationale behind each rule.
 
 ## Important Patterns
 
@@ -188,13 +214,19 @@ The UI schema (see `shared/ui-schema.ts`) is the central contract. The analyzer 
 ## Environment
 
 - **App data:** stored in `~/Library/Application Support/CLUI/` (macOS) via `app.getPath('userData')`
-  - Config: `config.json` (API key, provider, mockMode)
+  - Config: `config.json` (API keys stored encrypted as `encryptedSecrets` via safeStorage; file is 0600)
   - Project schemas/metadata: `projects/{key}/`
-  - First launch migrates old `~/.gui-bridge/` data automatically
+  - First launch migrates old `~/.gui-bridge/` data automatically and deletes the legacy plaintext config
 - **Anthropic API key:** entered via the in-app setup screen (saved to userData config)
-- **Docker:** optional — app falls back to Homebrew/pip/npm/cargo for known tools
+- **Docker:** optional — app falls back to Homebrew/pip/npm/cargo for known tools (apt/sudo deliberately unsupported)
 - **Node:** >= 20
 - **Platform:** macOS first (Darwin), then Linux, then Windows
+
+### Tests
+
+```bash
+npm test -w packages/main   # vitest; adversarial-input security tests live beside the guards
+```
 
 ## Shared skill routing
 

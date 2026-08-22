@@ -22,7 +22,21 @@ CLUI presents proven open-source file tools as small, task-oriented apps. Choose
 3. **Use a guided mini-app** — select files, choose simple options, and get local output.
 4. **Experiment when needed** — advanced users can ask CLUI to adapt another GitHub repository.
 
-Every tool runs in an isolated Docker container. No setup, no dependency conflicts, no system pollution.
+Every tool runs locally — inside an isolated Docker container by default, or natively via Homebrew/pip/npm for known tools when Docker is unavailable.
+
+---
+
+## Security & privacy
+
+CLUI runs third-party code on your machine, so it is built defense-first:
+
+- **Container isolation** — tools run in Docker containers with no network (`NetworkMode: none`), memory/CPU caps, a process limit, and auto-cleanup.
+- **Schema validation gates** — AI-generated and community-registry interfaces are structurally validated before use; step identifiers are restricted to a safe charset so they can never escape their sandbox directories.
+- **Dangerous command confirmation** — workflows containing powerful shell constructs (file deletion, network access, piping remote scripts) are rejected at generation time or require an explicit per-run confirmation dialog.
+- **Consent for repository scripts** — installing a detected web app runs its npm scripts on your machine only after you approve them in a warning dialog that lists exactly what will run.
+- **Secrets stay local and masked** — API keys are encrypted via the macOS Keychain (safeStorage) and never returned to the UI in plaintext; settings screens only ever see masked previews. Nothing is sent to any server other than Anthropic/OpenAI and GitHub's public API.
+- **Loopback-only embedding** — embedded local web apps may only load from `127.0.0.1`; all external links open in your browser instead.
+- **Sandboxed renderer** — Electron renderer runs with `contextIsolation`, `sandbox`, deny-by-default permission prompts, and a typed IPC surface; filesystem-touching project ids and paths are prefix-checked against CLUI's data directory.
 
 ---
 
@@ -42,7 +56,7 @@ Every tool runs in an isolated Docker container. No setup, no dependency conflic
 ## Requirements
 
 - **macOS** (Linux/Windows support planned)
-- **Docker Desktop** — must be installed and running
+- **Docker Desktop** — recommended; known tools fall back to Homebrew/pip/npm when Docker is unavailable
 - **Anthropic API key** — for UI generation and AI features ([get one here](https://console.anthropic.com))
 - Node.js ≥ 20 (for development only)
 
@@ -102,15 +116,23 @@ Any tool that has a `--help` flag or argparse/click-based CLI is a good candidat
 ```
 clui/
 ├── packages/
-│   ├── main/        # Electron main process (Node.js)
-│   │   ├── analyzer/    # CLI introspection + LLM UI generation
-│   │   ├── docker/      # Container lifecycle (dockerode)
-│   │   ├── executor/    # Command builder + file I/O
-│   │   └── ipc/         # IPC handlers
-│   ├── renderer/    # React UI (Vite)
-│   │   └── components/  # DynamicGUI, ProjectBrowser, LogPanel…
-│   └── shared/      # TypeScript types (IPC channels, UISchema)
-└── docker/          # Test Dockerfiles
+│   ├── main/          # Electron main process (Node.js)
+│   │   ├── analyzer/      # CLI introspection + LLM UI generation + schema validation
+│   │   ├── config/        # Encrypted settings storage
+│   │   ├── docker/        # Container lifecycle (dockerode)
+│   │   ├── executor/      # Docker/native execution + command building
+│   │   ├── finder/        # Folder/file inspection mode
+│   │   ├── github/        # Search + validated cloning
+│   │   ├── ipc/           # IPC handlers
+│   │   ├── native/        # Known-tool installs (brew/pip/npm/cargo)
+│   │   ├── projects/      # Install pipeline, history, verification
+│   │   ├── registry/      # Community template lookup (validated)
+│   │   ├── voice/         # Local transcription client
+│   │   └── web/           # Local web-app detection + runtime
+│   ├── renderer/      # React UI (Vite)
+│   │   └── components/  # SimpleMode (guided flow), DynamicGUI, ProjectBrowser…
+│   └── shared/        # TypeScript types + pure command-building logic
+└── docker/            # Test Dockerfiles
 ```
 
 - **Main process** — manages Docker, runs analysis, handles all file system and network access
@@ -140,7 +162,7 @@ npm run build -w packages/main   # Rebuild main
 # Then restart Electron
 
 # Tests
-npm test --workspace=packages/main   # 105 unit tests (vitest)
+npm test --workspace=packages/main   # 138 unit tests (vitest), incl. security regression tests
 ```
 
 ---
