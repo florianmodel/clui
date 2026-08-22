@@ -195,3 +195,7 @@ The UI schema (see `shared/ui-schema.ts`) is the central contract. The analyzer 
 - **Docker:** optional — app falls back to Homebrew/pip/npm/cargo for known tools
 - **Node:** >= 20
 - **Platform:** macOS first (Darwin), then Linux, then Windows
+
+## Shared skill routing
+
+Before non-trivial work, use the global `skill-router` to check the central skills catalog and this project’s instructions. Suggest `project-context` when decisions should persist across sessions, `clarify-first` for consequential ambiguity, and `wayfinder` for large, foggy efforts.

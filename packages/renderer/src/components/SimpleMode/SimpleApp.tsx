@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback } from 'react';
-import type { ProjectMeta, UISchema, ExecLogEvent } from '@gui-bridge/shared';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import type { ProjectMeta, SearchResult, UISchema, ExecLogEvent } from '@gui-bridge/shared';
 
 import { SetupScreen } from './screens/SetupScreen.js';
 import { WelcomeScreen } from './screens/WelcomeScreen.js';
@@ -12,6 +12,9 @@ import { FinderFolderScreen } from './screens/FinderFolderScreen.js';
 import { FinderFileScreen } from './screens/FinderFileScreen.js';
 import { MiniSidebar } from './components/MiniSidebar.js';
 import { SimpleSettings } from './components/SimpleSettings.js';
+import { TranscriptionScreen } from './screens/TranscriptionScreen.js';
+import { CompatibilityScreen } from './screens/CompatibilityScreen.js';
+import { WebAppScreen } from './screens/WebAppScreen.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -34,10 +37,13 @@ type Screen =
   | { type: 'finderHome' }
   | { type: 'finderFolder'; folderPath: string }
   | { type: 'finderFile'; filePath: string }
-  | { type: 'installing'; owner: string; repo: string; projectName: string; backTo?: BackTarget; launchFilePath?: string }
+  | { type: 'installing'; owner: string; repo: string; projectName: string; searchResult?: SearchResult; backTo?: BackTarget; launchFilePath?: string }
+  | { type: 'compatibility'; project: ProjectMeta }
+  | { type: 'web-app'; project: ProjectMeta; url: string }
   | { type: 'guided'; projectId: string; schema: UISchema; schemaSource?: string; initialValues?: Record<string, unknown>; contextHint?: { title: string; description: string }; backTo?: BackTarget }
   | { type: 'result'; projectId: string; schema: UISchema; schemaSource?: string; outputFiles: string[]; logs: ExecLogEvent[]; initialValues?: Record<string, unknown>; contextHint?: { title: string; description: string }; backTo?: BackTarget }
-  | { type: 'settings' };
+  | { type: 'settings' }
+  | { type: 'voice' };
 
 interface Props {
   theme: 'dark' | 'light';
@@ -128,7 +134,11 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
     await window.electronAPI.projects.remove({ projectId });
     refreshProjects();
     // If the removed project is currently open, go back to welcome
-    if ((screen.type === 'guided' || screen.type === 'result') && screen.projectId === projectId) {
+    if (
+      ((screen.type === 'guided' || screen.type === 'result') && screen.projectId === projectId)
+      || (screen.type === 'compatibility' && screen.project.projectId === projectId)
+      || (screen.type === 'web-app' && screen.project.projectId === projectId)
+    ) {
       setScreen({ type: 'welcome' });
     }
   }
@@ -150,8 +160,30 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
   }
 
   // ── Navigation ────────────────────────────────────────────────────────
+  // Sequencing token: clicking project A then quickly project B must never let
+  // A's slower response overwrite B's screen state.
+  const openProjectSeq = useRef(0);
   const openProject = useCallback(async (projectId: string, options?: OpenProjectOptions) => {
+    const seq = ++openProjectSeq.current;
+    const stale = () => seq !== openProjectSeq.current;
+
     const res = await window.electronAPI.projects.get({ projectId });
+    if (stale()) return;
+    if (res.ok && res.meta?.projectType === 'web-app') {
+      const launched = await window.electronAPI.projects.launch({ projectId });
+      if (stale()) return;
+      if (launched.ok && launched.url) {
+        setScreen({ type: 'web-app', project: res.meta, url: launched.url });
+      } else {
+        setScreen({ type: 'compatibility', project: { ...res.meta, supportReason: launched.error ?? res.meta.supportReason } });
+      }
+      return;
+    }
+    if (stale()) return;
+    if (res.ok && res.meta && (res.meta.status === 'unsupported' || res.meta.status === 'error')) {
+      setScreen({ type: 'compatibility', project: res.meta });
+      return;
+    }
     if (!res.ok || !res.schema) {
       // No schema — project needs UI generation. Re-install to trigger generation.
       if (res.meta) {
@@ -170,6 +202,7 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
     const fileLaunch = options?.sourceFilePath
       ? buildFileLaunchOptions(res.schema, options.sourceFilePath)
       : {};
+    if (stale()) return;
     setScreen({
       type: 'guided',
       projectId,
@@ -210,12 +243,16 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
         <MiniSidebar
           projects={installedProjects}
           backgroundInstalls={[]}
-          activeProjectId={screen.type === 'guided' || screen.type === 'result' ? screen.projectId : undefined}
+          activeProjectId={screen.type === 'guided' || screen.type === 'result'
+            ? screen.projectId
+            : screen.type === 'web-app' ? screen.project.projectId : undefined}
           isFinderActive={screen.type === 'finderHome' || screen.type === 'finderFolder' || screen.type === 'finderFile'}
+          isVoiceActive={screen.type === 'voice'}
           onSelectProject={openProject}
           onUninstall={handleUninstall}
           onNewTool={() => setScreen({ type: 'welcome' })}
           onOpenFinder={() => setScreen({ type: 'finderHome' })}
+          onOpenVoice={() => setScreen({ type: 'voice' })}
           onOpenSettings={() => setShowSettings(true)}
         />
 
@@ -229,12 +266,14 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
             />
           )}
 
+          {screen.type === 'voice' && <TranscriptionScreen />}
+
           {screen.type === 'discovery' && (
             <DiscoveryScreen
               intent={screen.intent}
               installedProjects={installedProjects}
-              onInstall={(owner, repo, name) => {
-                setScreen({ type: 'installing', owner, repo, projectName: name, backTo: { type: 'welcome' } });
+              onInstall={(owner, repo, name, searchResult) => {
+                setScreen({ type: 'installing', owner, repo, projectName: name, searchResult, backTo: { type: 'welcome' } });
               }}
               onOpenProject={openProject}
               onBack={() => setScreen({ type: 'welcome' })}
@@ -293,6 +332,7 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
               owner={screen.owner}
               repo={screen.repo}
               projectName={screen.projectName}
+              searchResult={screen.searchResult}
               onComplete={(projectId) => {
                 void handleInstallComplete(projectId, {
                   sourceFilePath: screen.launchFilePath,
@@ -300,6 +340,22 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
                 });
               }}
               onBack={() => navigateTo(screen.backTo)}
+            />
+          )}
+
+          {screen.type === 'compatibility' && (
+            <CompatibilityScreen
+              project={screen.project}
+              onBack={() => setScreen({ type: 'welcome' })}
+            />
+          )}
+
+          {screen.type === 'web-app' && (
+            <WebAppScreen
+              project={screen.project}
+              url={screen.url}
+              obscured={showSettings}
+              onBack={() => setScreen({ type: 'welcome' })}
             />
           )}
 

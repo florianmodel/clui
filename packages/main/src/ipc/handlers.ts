@@ -1,4 +1,4 @@
-import { ipcMain, BrowserWindow, shell, dialog, app, clipboard, Notification } from 'electron';
+import { ipcMain, BrowserWindow, WebContentsView, shell, dialog, app, clipboard, Notification } from 'electron';
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -45,9 +45,18 @@ import {
   type GithubSearchResponse,
   type ProjectInstallRequest,
   type ProjectInstallResponse,
+  type ProjectInstallCancelRequest,
+  type ProjectInstallCancelResponse,
   type ProjectListResponse,
   type ProjectGetRequest,
   type ProjectGetResponse,
+  type ProjectLaunchRequest,
+  type ProjectLaunchResponse,
+  type ProjectWebAttachRequest,
+  type ProjectWebViewResponse,
+  type ProjectWebBoundsRequest,
+  type ProjectWebDetachRequest,
+  type WebViewBounds,
   type ProjectRemoveRequest,
   type ProjectGenerateUiRequest,
   type ProjectGenerateUiResponse,
@@ -79,6 +88,15 @@ import {
   type AppNotifyRequest,
   type InstallProgressEvent,
   type Workflow,
+  type VoiceHealthResponse,
+  type VoiceTranscribeRequest,
+  type VoiceTranscribeResponse,
+  type VoiceTranscriptionGetRequest,
+  type VoiceTranscriptionGetResponse,
+  type VoiceTranscriptionCancelRequest,
+  type VoiceTranscriptionExportRequest,
+  type VoiceTranscriptionExportResponse,
+  type TranscriptSegment,
 } from '@gui-bridge/shared';
 
 import { DockerManager } from '../docker/index.js';
@@ -94,7 +112,7 @@ import { LLMClient, MockLLMClient, type ILLMClient } from '../analyzer/LLMClient
 import { OpenAIClient } from '../analyzer/OpenAIClient.js';
 import type { AppConfig, NativeCapabilities } from '@gui-bridge/shared';
 import { SchemaCache } from '../analyzer/SchemaCache.js';
-import { ConfigManager } from '../config/ConfigManager.js';
+import { configManager } from '../config/ConfigManager.js';
 import { NativeInstallManager } from '../native/index.js';
 import { getScriptsDir, getProjectsDir } from '../paths.js';
 import { buildFixCommandPrompt } from '../analyzer/prompts/fix-command.js';
@@ -115,6 +133,7 @@ import {
   RecentFoldersStore,
 } from '../finder/index.js';
 import { errorLogger } from '../ErrorLogger.js';
+import { VoiceServiceClient } from '../voice/index.js';
 
 /** Instantiate the correct LLM client based on config. Returns MockLLMClient if no key. */
 function makeLLMClient(config: AppConfig): ILLMClient {
@@ -129,10 +148,38 @@ function makeLLMClient(config: AppConfig): ILLMClient {
 
 const docker = new DockerManager();
 const executorRouter = new ExecutorRouter(docker);
-const configManager = new ConfigManager();
 const schemaCache = new SchemaCache();
 const schemaValidator = new SchemaValidator();
 const githubClient = new GitHubClient();
+const voiceService = new VoiceServiceClient();
+
+function timestamp(seconds: number, separator: ',' | '.'): string {
+  const millis = Math.max(0, Math.round(seconds * 1000));
+  const hh = Math.floor(millis / 3_600_000);
+  const mm = Math.floor((millis % 3_600_000) / 60_000);
+  const ss = Math.floor((millis % 60_000) / 1000);
+  const ms = millis % 1000;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}${separator}${String(ms).padStart(3, '0')}`;
+}
+
+function segmentText(segment: TranscriptSegment): string {
+  return `${segment.speaker ? `${segment.speaker}: ` : ''}${segment.text.trim()}`;
+}
+
+function serializeTranscript(req: VoiceTranscriptionExportRequest): string {
+  const segments = req.job.segments ?? [];
+  if (req.format === 'json') return `${JSON.stringify(req.job, null, 2)}\n`;
+  if (req.format === 'txt') {
+    return segments.length > 0 ? `${segments.map(segmentText).join('\n')}\n` : `${req.job.text ?? ''}\n`;
+  }
+  const cues = segments.map((segment, index) => {
+    const timing = `${timestamp(segment.start, req.format === 'srt' ? ',' : '.')} --> ${timestamp(segment.end, req.format === 'srt' ? ',' : '.')}`;
+    return req.format === 'srt'
+      ? `${index + 1}\n${timing}\n${segmentText(segment)}`
+      : `${timing}\n${segmentText(segment)}`;
+  }).join('\n\n');
+  return req.format === 'vtt' ? `WEBVTT\n\n${cues}\n` : `${cues}\n`;
+}
 const historyStore = new HistoryStore();
 const recentFoldersStore = new RecentFoldersStore();
 const recentFilesStore = new RecentFilesStore();
@@ -159,6 +206,41 @@ function resolveAppPath(p: string): string {
   if (path.isAbsolute(p)) return p;
   // app.getAppPath() returns the project root (where root package.json lives)
   return path.resolve(app.getAppPath(), p);
+}
+
+/**
+ * Resolve a renderer-supplied build path, confining it to the app root or the
+ * installed-projects directory. Prevents a compromised renderer from pointing
+ * image builds at arbitrary host files.
+ */
+function resolveBuildPath(p: string): string {
+  const resolved = path.resolve(resolveAppPath(p));
+  const roots = [path.resolve(app.getAppPath()), path.resolve(getProjectsDir())];
+  for (const root of roots) {
+    if (resolved === root || resolved.startsWith(root + path.sep)) return resolved;
+  }
+  throw new Error('Build paths must live inside the CLUI application or its projects folder.');
+}
+
+/**
+ * Validate the URL for an embedded web-app view. Only loopback http(s) URLs are
+ * accepted — WebAppRuntime always serves on 127.0.0.1, and file:// or remote
+ * content must never be loaded into the window.
+ */
+function assertLoopbackWebAppUrl(value: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error('Invalid web application URL.');
+  }
+  const isLoopback =
+    (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+    (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]' || parsed.hostname === '::1');
+  if (!isLoopback) {
+    throw new Error('Embedded applications must be served from this machine (localhost).');
+  }
+  return parsed;
 }
 
 function cloneJson<T>(value: T): T {
@@ -228,10 +310,63 @@ function resolveProjectDataPath(projectId: string, ...segments: string[]): strin
   throw new Error('Invalid project id.');
 }
 
+/** Replace API key values with short, non-reversible previews. */
+function maskConfigSecrets(config: AppConfig): AppConfig {
+  const maskKey = (value: string | undefined): string | undefined => {
+    if (!value) return value;
+    if (value.length <= 8) return '\u2022\u2022\u2022\u2022';
+    return `${value.slice(0, 3)}\u2026${value.slice(-4)}`;
+  };
+  return { ...config, anthropicApiKey: maskKey(config.anthropicApiKey), openaiApiKey: maskKey(config.openaiApiKey) };
+}
+
 export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void {
 
   const scriptsDir = getScriptsDir();
-  const projectManager = new ProjectManager(docker, scriptsDir);
+  const projectManager = new ProjectManager(docker, scriptsDir, {
+    confirmWebAppScripts: async ({ repo, scripts }) => {
+      const win = getWindow();
+      if (!win || win.isDestroyed()) return false;
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'warning',
+        title: 'Run this repository\u2019s setup scripts?',
+        message: `${repo} is a local web application.`,
+        detail:
+          'Installing it will run repository-provided npm scripts on your machine with your user permissions:\n\n' +
+          scripts.map((script) => `  \u2022 ${script}`).join('\n') +
+          '\n\nOnly continue if you trust this repository.',
+        buttons: ['Install and run scripts', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      return response === 0;
+    },
+  });
+  let activeWebView: { projectId: string; view: WebContentsView; url: string } | null = null;
+
+  const safeWebBounds = (bounds: WebViewBounds): Electron.Rectangle => {
+    const win = getWindow();
+    const content = win?.getContentBounds() ?? { width: 0, height: 0 };
+    const x = Math.max(0, Math.round(bounds.x));
+    const y = Math.max(0, Math.round(bounds.y));
+    return {
+      x,
+      y,
+      width: Math.max(1, Math.min(Math.round(bounds.width), Math.max(1, content.width - x))),
+      height: Math.max(1, Math.min(Math.round(bounds.height), Math.max(1, content.height - y))),
+    };
+  };
+
+  const detachWebView = (projectId: string, stopServer = true): boolean => {
+    if (!activeWebView || activeWebView.projectId !== projectId) return false;
+    const win = getWindow();
+    try { win?.contentView.removeChildView(activeWebView.view); } catch { /* already detached */ }
+    if (!activeWebView.view.webContents.isDestroyed()) activeWebView.view.webContents.close();
+    activeWebView = null;
+    if (stopServer) projectManager.stopWebApp(projectId);
+    return true;
+  };
+  app.once('before-quit', () => projectManager.stopAllWebApps());
   const folderContextService = new FolderContextService({
     recentStore: recentFoldersStore,
     listInstalledProjects: () => projectManager.listInstalled(),
@@ -251,6 +386,49 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   ipcMain.handle(IPCChannel.APP_GET_PATH, (_event, name: string): string => {
     return app.getPath(name as Parameters<typeof app.getPath>[0]);
   });
+
+  ipcMain.handle(IPCChannel.VOICE_HEALTH, async (): Promise<VoiceHealthResponse> => {
+    return voiceService.checkHealth();
+  });
+
+  ipcMain.handle(
+    IPCChannel.VOICE_TRANSCRIBE,
+    async (_event, req: VoiceTranscribeRequest): Promise<VoiceTranscribeResponse> => {
+      try { return { ok: true, jobId: await voiceService.transcribe(req) }; }
+      catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+    },
+  );
+
+  ipcMain.handle(
+    IPCChannel.VOICE_TRANSCRIPTION_GET,
+    async (_event, req: VoiceTranscriptionGetRequest): Promise<VoiceTranscriptionGetResponse> => {
+      try { return { ok: true, job: await voiceService.getTranscription(req.jobId) }; }
+      catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+    },
+  );
+
+  ipcMain.handle(
+    IPCChannel.VOICE_TRANSCRIPTION_CANCEL,
+    async (_event, req: VoiceTranscriptionCancelRequest): Promise<void> => voiceService.cancelTranscription(req.jobId),
+  );
+
+  ipcMain.handle(
+    IPCChannel.VOICE_TRANSCRIPTION_EXPORT,
+    async (_event, req: VoiceTranscriptionExportRequest): Promise<VoiceTranscriptionExportResponse> => {
+      try {
+        const result = await dialog.showSaveDialog({
+          title: 'Export transcript',
+          defaultPath: `transcript.${req.format}`,
+          filters: [{ name: req.format.toUpperCase(), extensions: [req.format] }],
+        });
+        if (result.canceled || !result.filePath) return { ok: true, canceled: true };
+        await fs.promises.writeFile(result.filePath, serializeTranscript(req), 'utf8');
+        return { ok: true, filePath: result.filePath };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    },
+  );
 
   // ── docker:health ──────────────────────────────────────────────────────
   ipcMain.handle(IPCChannel.DOCKER_HEALTH, async (): Promise<DockerHealthResponse> => {
@@ -283,8 +461,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
       }
 
       const win = getWindow();
-      const dockerfilePath = resolveAppPath(req.dockerfilePath);
-      const contextPath = resolveAppPath(req.contextPath);
+      const dockerfilePath = resolveBuildPath(req.dockerfilePath);
+      const contextPath = resolveBuildPath(req.contextPath);
 
       const result = await docker.buildImage(
         req.tag,
@@ -484,9 +662,57 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
       activeRunId = runId;
       sendLog('system', `Executor: ${executor.name}`);
 
+      // Execution-boundary validation: the workflow is re-checked here even
+      // though persistence endpoints validate, because this is the one channel
+      // that actually runs code.
+      try {
+        schemaValidator.validate(cloneJson({
+          projectId: req.projectId ?? 'adhoc',
+          projectName: req.workflow.name,
+          description: '',
+          version: '1.0.0',
+          dockerImage: req.dockerImage ?? '',
+          workflows: [req.workflow],
+        }));
+      } catch (err: unknown) {
+        activeExecutor = null;
+        activeRunId = null;
+        const msg = err instanceof Error ? err.message : String(err);
+        return { ok: false, error: `Workflow rejected: ${msg}` };
+      }
+
       const resolvedExecution = resolveExecution(req.workflow, req.inputs);
       const builtCommand = resolvedExecution.preview || buildCommand(req.workflow, req.inputs) || describeExecution(req.workflow);
       sendLog('system', `Command: ${builtCommand}`);
+
+      // Dangerous shell constructs (rm/curl|sh, backticks, etc.) require an
+      // explicit per-run confirmation in a native dialog — warnings alone are
+      // not a security boundary.
+      const dangerousIds = schemaValidator.findDangerousWorkflowIds({ workflows: [req.workflow] });
+      if (dangerousIds.includes(req.workflow.id)) {
+        const winForDialog = getWindow();
+        if (!winForDialog || winForDialog.isDestroyed()) {
+          activeExecutor = null;
+          activeRunId = null;
+          return { ok: false, error: 'Workflow uses powerful shell commands and could not be confirmed.' };
+        }
+        const { response } = await dialog.showMessageBox(winForDialog, {
+          type: 'warning',
+          title: 'Powerful shell command',
+          message: `“${req.workflow.name}” contains powerful shell commands (for example file deletion or network access).`,
+          detail:
+            `It will run with your user permissions${executor.name === 'Native' ? ' directly on your Mac' : ' inside its local container'}:\n\n` +
+            builtCommand.slice(0, 600),
+          buttons: ['Run anyway', 'Cancel'],
+          defaultId: 1,
+          cancelId: 1,
+        });
+        if (response !== 0) {
+          activeExecutor = null;
+          activeRunId = null;
+          return { ok: false, error: 'Run canceled.' };
+        }
+      }
 
       void (async () => {
         try {
@@ -494,8 +720,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
           if (executor.name === 'Docker' && req.dockerfilePath) {
             const exists = await docker.imageExists(req.dockerImage);
             if (!exists) {
-              const dockerfilePath = resolveAppPath(req.dockerfilePath);
-              const contextPath = resolveAppPath('.');
+              const dockerfilePath = resolveBuildPath(req.dockerfilePath);
+              const contextPath = resolveBuildPath('.');
               const buildResult = await docker.buildImage(req.dockerImage, dockerfilePath, contextPath, sendLog);
               if (!buildResult.ok) {
                 const complete: ExecCompleteEvent = {
@@ -604,9 +830,11 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   );
 
   // ── config:get ─────────────────────────────────────────────────────────
+  // API keys are masked before crossing the IPC boundary — the renderer only
+  // ever needs existence/tail info, never plaintext key material.
   ipcMain.handle(IPCChannel.CONFIG_GET, (): ConfigGetResponse => {
     const config = configManager.getConfig();
-    return { config, hasApiKey: configManager.hasApiKey() };
+    return { config: maskConfigSecrets(config), hasApiKey: configManager.hasApiKey() };
   });
 
   // ── config:set ─────────────────────────────────────────────────────────
@@ -872,6 +1100,17 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     },
   );
 
+  ipcMain.handle(
+    IPCChannel.PROJECT_INSTALL_CANCEL,
+    (_event, req: ProjectInstallCancelRequest): ProjectInstallCancelResponse => {
+      try {
+        return { ok: true, canceled: projectManager.cancelInstallation(req.projectId) };
+      } catch (err: unknown) {
+        return { ok: false, canceled: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  );
+
   // ── project:list ───────────────────────────────────────────────────────
   ipcMain.handle(IPCChannel.PROJECT_LIST, (): ProjectListResponse => {
     return { projects: projectManager.listInstalled() };
@@ -894,6 +1133,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     IPCChannel.PROJECT_REMOVE,
     async (_event, req: ProjectRemoveRequest): Promise<{ ok: boolean; error?: string }> => {
       try {
+        detachWebView(req.projectId);
         await projectManager.uninstall(req.projectId);
         return { ok: true };
       } catch (err: unknown) {
@@ -908,6 +1148,94 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     const folderPath = projectManager.openFolder(projectId);
     if (folderPath) shell.openPath(folderPath);
   });
+
+  ipcMain.handle(
+    IPCChannel.PROJECT_LAUNCH,
+    async (_event, req: ProjectLaunchRequest): Promise<ProjectLaunchResponse> => {
+      try {
+        const url = await projectManager.launch(req.projectId);
+        return { ok: true, url };
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        return { ok: false, error: message };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    IPCChannel.PROJECT_WEB_ATTACH,
+    async (_event, req: ProjectWebAttachRequest): Promise<ProjectWebViewResponse> => {
+      try {
+        const win = getWindow();
+        if (!win || win.isDestroyed()) throw new Error('The CLUI window is not available.');
+        if (activeWebView && activeWebView.projectId !== req.projectId) {
+          detachWebView(activeWebView.projectId);
+        }
+        if (activeWebView?.projectId === req.projectId) {
+          activeWebView.view.setBounds(safeWebBounds(req.bounds));
+          return { ok: true };
+        }
+
+        const view = new WebContentsView({
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            webSecurity: true,
+            partition: `persist:clui-web-${req.projectId.replace(/[^a-z0-9_-]/gi, '-')}`,
+          },
+        });
+        const allowedUrl = assertLoopbackWebAppUrl(req.url);
+        const allowedOrigin = allowedUrl.origin;
+        // Deny-by-default permission prompts for embedded third-party content.
+        view.webContents.session.setPermissionRequestHandler((_contents, permission, callback) => {
+          callback(permission === 'clipboard-sanitized-write');
+        });
+        view.setBackgroundColor('#ffffff');
+        view.setBounds(safeWebBounds(req.bounds));
+        view.webContents.setWindowOpenHandler(({ url: target }) => {
+          try {
+            if (new URL(target).origin === allowedOrigin) void view.webContents.loadURL(target);
+            else if (/^https?:\/\//i.test(target)) void shell.openExternal(target);
+          } catch { /* ignore malformed links */ }
+          return { action: 'deny' };
+        });
+        view.webContents.on('will-navigate', (event, target) => {
+          try {
+            if (new URL(target).origin === allowedOrigin) return;
+          } catch { /* treat malformed navigation as external */ }
+          event.preventDefault();
+          if (/^https?:\/\//i.test(target)) void shell.openExternal(target);
+        });
+        win.contentView.addChildView(view);
+        activeWebView = { projectId: req.projectId, view, url: req.url };
+        await view.webContents.loadURL(allowedUrl.toString());
+        return { ok: true };
+      } catch (err: unknown) {
+        if (activeWebView?.projectId === req.projectId) detachWebView(req.projectId);
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    IPCChannel.PROJECT_WEB_BOUNDS,
+    (_event, req: ProjectWebBoundsRequest): ProjectWebViewResponse => {
+      if (!activeWebView || activeWebView.projectId !== req.projectId) {
+        return { ok: false, error: 'The embedded web application is not attached.' };
+      }
+      activeWebView.view.setBounds(safeWebBounds(req.bounds));
+      return { ok: true };
+    },
+  );
+
+  ipcMain.handle(
+    IPCChannel.PROJECT_WEB_DETACH,
+    (_event, req: ProjectWebDetachRequest): ProjectWebViewResponse => {
+      detachWebView(req.projectId);
+      return { ok: true };
+    },
+  );
 
   // ── file:open ──────────────────────────────────────────────────────────
   ipcMain.handle(IPCChannel.FILE_OPEN, async (_event, filePath: string): Promise<void> => {

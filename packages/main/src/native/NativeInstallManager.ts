@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'child_process';
+import { execFile, spawn, type ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import type { KnownToolEntry, NativeInstall } from './KnownToolRegistry.js';
 import type { LogCallback } from '../docker/DockerManager.js';
@@ -6,6 +6,9 @@ import type { LogCallback } from '../docker/DockerManager.js';
 const execFileAsync = promisify(execFile);
 
 export type PackageManager = 'brew' | 'apt' | 'pip' | 'npm' | 'cargo';
+
+/** Default ceiling for a single package-manager invocation. */
+const INSTALL_TIMEOUT_MS = 15 * 60_000;
 
 export interface InstallResult {
   ok: boolean;
@@ -28,6 +31,21 @@ export interface Capabilities {
 }
 
 export class NativeInstallManager {
+  /** In-flight install processes keyed by project id, so cancel can reach them. */
+  private activeInstalls = new Map<string, ChildProcess>();
+
+  /** Abort an in-flight install for the given project. Returns true if one was running. */
+  cancel(projectId: string): boolean {
+    const proc = this.activeInstalls.get(projectId);
+    if (!proc) return false;
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      // Already exited.
+    }
+    return true;
+  }
+
   /** Check if a binary is on PATH and optionally capture its version. */
   async isInstalled(binary: string, versionArgs = ['--version']): Promise<BinaryCheck> {
     try {
@@ -70,12 +88,10 @@ export class NativeInstallManager {
   async pickPackageManager(install: NativeInstall): Promise<PackageManager | null> {
     const caps = await this.detectCapabilities();
 
-    // Priority: brew (Mac) > apt (Linux) > pip > npm > cargo
+    // Priority: brew (Mac) > pip > npm > cargo.
+    // apt is deliberately excluded: installing it would require non-interactive
+    // sudo from a GUI context, which either fails or silently root-installs.
     if (install.brew && caps.hasHomebrew) return 'brew';
-    if (install.apt && process.platform === 'linux') {
-      const hasApt = await this.which('apt-get');
-      if (hasApt) return 'apt';
-    }
     if (install.pip && caps.hasPip) return 'pip';
     if (install.npm && caps.hasNpm) return 'npm';
     if (install.cargo && caps.hasCargo) return 'cargo';
@@ -85,10 +101,13 @@ export class NativeInstallManager {
   /**
    * Install a known tool using the best available package manager.
    * Streams install output line-by-line via onLog.
+   *
+   * `projectId` (optional) enables cancellation via cancel().
    */
   async install(
     entry: KnownToolEntry,
     onLog: LogCallback,
+    projectId?: string,
     onProgress?: (pct: number) => void,
   ): Promise<InstallResult> {
     const pm = await this.pickPackageManager(entry.install);
@@ -107,6 +126,13 @@ export class NativeInstallManager {
       const proc = spawn(cmd[0], cmd.slice(1), {
         env: { ...process.env, HOMEBREW_NO_AUTO_UPDATE: '1' },
       });
+      if (projectId) this.activeInstalls.set(projectId, proc);
+
+      // A hung package-manager invocation must never stall the pipeline forever.
+      const timer = setTimeout(() => {
+        try { proc.kill('SIGTERM'); } catch { /* already gone */ }
+        onLog('system', `[Native] install timed out after ${INSTALL_TIMEOUT_MS / 1000}s`);
+      }, INSTALL_TIMEOUT_MS);
 
       proc.stdout.on('data', (data: Buffer) => {
         for (const line of data.toString().split('\n')) {
@@ -120,6 +146,8 @@ export class NativeInstallManager {
       });
 
       proc.on('close', (code) => {
+        clearTimeout(timer);
+        if (projectId) this.activeInstalls.delete(projectId);
         onProgress?.(95);
         if (code === 0) {
           resolve({ ok: true });
@@ -129,6 +157,8 @@ export class NativeInstallManager {
       });
 
       proc.on('error', (err) => {
+        clearTimeout(timer);
+        if (projectId) this.activeInstalls.delete(projectId);
         resolve({ ok: false, error: err.message });
       });
     });
@@ -145,7 +175,9 @@ export class NativeInstallManager {
       case 'brew':
         return ['brew', 'install', install.brew!];
       case 'apt':
-        return ['sudo', 'apt-get', 'install', '-y', install.apt!];
+        // Non-interactive sudo from a GUI app cannot prompt for a password and
+        // would silently root-install under NOPASSWD — never select apt.
+        throw new Error('apt installs require an interactive terminal and are not supported.');
       case 'pip':
         return [await this.detectPipBinary(), 'install', '--user', install.pip!];
       case 'npm':

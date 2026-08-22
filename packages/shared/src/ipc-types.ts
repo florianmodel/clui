@@ -55,11 +55,16 @@ export enum IPCChannel {
 
   // Project management
   PROJECT_INSTALL = 'project:install',
+  PROJECT_INSTALL_CANCEL = 'project:installCancel',
   PROJECT_INSTALL_PROGRESS = 'project:installProgress', // push: main → renderer
   PROJECT_LIST = 'project:list',
   PROJECT_GET = 'project:get',
   PROJECT_REMOVE = 'project:remove',
   PROJECT_OPEN_FOLDER = 'project:openFolder',
+  PROJECT_LAUNCH = 'project:launch',
+  PROJECT_WEB_ATTACH = 'project:webAttach',
+  PROJECT_WEB_BOUNDS = 'project:webBounds',
+  PROJECT_WEB_DETACH = 'project:webDetach',
   PROJECT_GENERATE_UI = 'project:generateUi',
   PROJECT_IMPROVE = 'project:improve',
   WORKFLOW_ADD = 'workflow:add',
@@ -112,6 +117,13 @@ export enum IPCChannel {
   FOLDER_RUN_LOG = 'folder:runLog',
   FOLDER_RUN_COMPLETE = 'folder:runComplete',
   FOLDER_RUN_URL = 'folder:runUrl',
+
+  // Local voice service (loopback-only)
+  VOICE_HEALTH = 'voice:health',
+  VOICE_TRANSCRIBE = 'voice:transcribe',
+  VOICE_TRANSCRIPTION_GET = 'voice:transcriptionGet',
+  VOICE_TRANSCRIPTION_CANCEL = 'voice:transcriptionCancel',
+  VOICE_TRANSCRIPTION_EXPORT = 'voice:transcriptionExport',
 }
 
 // Re-export for convenience in handlers
@@ -277,6 +289,8 @@ export interface AppConfig {
 }
 
 export interface ConfigGetResponse {
+  /** App config as seen by the renderer: API key fields are masked previews
+   * (e.g. "sk-…abcd"), never plaintext. Plaintext keys stay in main only. */
   config: AppConfig;
   hasApiKey: boolean;
 }
@@ -288,6 +302,70 @@ export interface ConfigSetRequest {
   mockMode?: boolean;
   onboardingComplete?: boolean;
   uiMode?: 'simple' | 'classic';
+}
+
+// ── Local voice service ──────────────────────────────────────────────────
+
+export type TranscriptionProvider = 'fast' | 'vibevoice-asr';
+export type TranscriptionStatus = 'queued' | 'processing' | 'completed' | 'failed' | 'cancelled';
+export type TranscriptExportFormat = 'txt' | 'srt' | 'vtt' | 'json';
+
+export interface TranscriptSegment {
+  start: number;
+  end: number;
+  text: string;
+  speaker?: string;
+}
+
+export interface VoiceHealthResponse {
+  ok: boolean;
+  serviceUrl: string;
+  error?: string;
+}
+
+export interface VoiceTranscribeRequest {
+  filePath: string;
+  provider?: TranscriptionProvider;
+  language?: string;
+  diarize?: boolean;
+  hotwords?: string[];
+}
+
+export interface VoiceTranscribeResponse {
+  ok: boolean;
+  jobId?: string;
+  error?: string;
+}
+
+export interface VoiceTranscriptionGetRequest { jobId: string }
+
+export interface VoiceTranscriptionJob {
+  jobId: string;
+  status: TranscriptionStatus;
+  progress?: number;
+  segments?: TranscriptSegment[];
+  text?: string;
+  error?: string;
+}
+
+export interface VoiceTranscriptionGetResponse {
+  ok: boolean;
+  job?: VoiceTranscriptionJob;
+  error?: string;
+}
+
+export interface VoiceTranscriptionCancelRequest { jobId: string }
+
+export interface VoiceTranscriptionExportRequest {
+  job: VoiceTranscriptionJob;
+  format: TranscriptExportFormat;
+}
+
+export interface VoiceTranscriptionExportResponse {
+  ok: boolean;
+  canceled?: boolean;
+  filePath?: string;
+  error?: string;
 }
 
 export interface ValidateKeyRequest {
@@ -419,14 +497,23 @@ export interface ProjectMeta {
   commitSha?: string;
   /** How the UISchema was obtained */
   schemaSource?: 'registry' | 'llm' | 'cache';
-  /** How the tool is executed — 'docker' (default) or 'native' (no Docker required) */
-  executionMode?: 'docker' | 'native';
+  /** Broad project shape detected after cloning. */
+  projectType?: 'cli' | 'web-app';
+  /** How the project is executed. */
+  executionMode?: 'docker' | 'native' | 'web';
   /** Binary name for native execution (e.g. 'ffmpeg', 'yt-dlp') */
   nativeBinary?: string;
   /** Detected version of the natively-installed binary */
   nativeVersion?: string;
   /** Explicit invocation used for CLI analysis / help collection. */
   analyzerCommand?: string[];
+  /** Runtime metadata for locally hosted web applications. */
+  webApp?: {
+    packageManager: 'npm';
+    startScript: string;
+    setupScript?: string;
+    framework?: string;
+  };
 }
 
 export interface InstallProgressEvent {
@@ -456,6 +543,16 @@ export interface ProjectInstallResponse {
   error?: string;
 }
 
+export interface ProjectInstallCancelRequest {
+  projectId: string;
+}
+
+export interface ProjectInstallCancelResponse {
+  ok: boolean;
+  canceled: boolean;
+  error?: string;
+}
+
 export interface ProjectListResponse {
   projects: ProjectMeta[];
 }
@@ -469,6 +566,43 @@ export interface ProjectGetResponse {
   meta?: ProjectMeta;
   schema?: UISchema;
   error?: string;
+}
+
+export interface ProjectLaunchRequest {
+  projectId: string;
+}
+
+export interface ProjectLaunchResponse {
+  ok: boolean;
+  url?: string;
+  error?: string;
+}
+
+export interface WebViewBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ProjectWebAttachRequest {
+  projectId: string;
+  url: string;
+  bounds: WebViewBounds;
+}
+
+export interface ProjectWebViewResponse {
+  ok: boolean;
+  error?: string;
+}
+
+export interface ProjectWebBoundsRequest {
+  projectId: string;
+  bounds: WebViewBounds;
+}
+
+export interface ProjectWebDetachRequest {
+  projectId: string;
 }
 
 export interface ProjectRemoveRequest {
@@ -694,6 +828,9 @@ export interface ProjectCheckUpdateResponse {
   ok: boolean;
   hasUpdate?: boolean;
   behindBy?: number;
+  /** False when the check itself failed (offline, missing repo) — the app must
+   * not tell the user they are "up to date" in that case. */
+  checked?: boolean;
   error?: string;
 }
 

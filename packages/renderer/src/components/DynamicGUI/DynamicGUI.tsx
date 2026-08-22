@@ -26,7 +26,7 @@ export function DynamicGUI({ schema, onLog, onClearLogs, dockerStatus, projectId
   const handleRunComplete = useCallback(() => setHistoryRefreshKey((k) => k + 1), []);
 
   // One-click update state
-  const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'available' | 'updating' | 'done'>('idle');
+  const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'available' | 'updating' | 'done' | 'unavailable'>('idle');
   const [updateBehindBy, setUpdateBehindBy] = useState(0);
 
   useEffect(() => {
@@ -36,6 +36,10 @@ export function DynamicGUI({ schema, onLog, onClearLogs, dockerStatus, projectId
       if (res.ok && res.hasUpdate) {
         setUpdateStatus('available');
         setUpdateBehindBy(res.behindBy ?? 0);
+      } else if (res.ok && res.checked === false) {
+        // The check itself failed (offline, removed upstream) — never claim
+        // "up to date" in that case.
+        setUpdateStatus('unavailable');
       } else {
         setUpdateStatus('idle');
       }
@@ -304,6 +308,11 @@ export function DynamicGUI({ schema, onLog, onClearLogs, dockerStatus, projectId
               Update
             </button>
           )}
+        </div>
+      )}
+      {updateStatus === 'unavailable' && (
+        <div style={styles.updateBanner}>
+          <span>⚠ Could not check for updates (offline, or the repository moved).</span>
         </div>
       )}
 

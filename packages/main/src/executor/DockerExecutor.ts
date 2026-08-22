@@ -4,6 +4,7 @@ import type { InputBinding, ResolvedExecution } from '@gui-bridge/shared';
 import { DockerManager } from '../docker/DockerManager.js';
 import type { ExecutionResult, LogCallback } from '../docker/DockerManager.js';
 import type { IExecutor, ExecuteOptions, CaptureResult } from './IExecutor.js';
+import { assertSafeBindingIds } from './binding-guard.js';
 
 /**
  * Executor strategy that runs commands inside Docker containers.
@@ -23,6 +24,7 @@ export class DockerExecutor implements IExecutor {
     onLog: LogCallback,
   ): Promise<ExecutionResult> {
     const { inputBindings = [], outputDir, env, timeoutMs } = opts;
+    assertSafeBindingIds(inputBindings);
 
     const tempOutputDir = this.docker.createTempDir('output');
     const fileBindings = inputBindings.filter((binding) => binding.type === 'file_input');

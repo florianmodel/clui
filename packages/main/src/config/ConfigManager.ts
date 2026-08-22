@@ -22,17 +22,27 @@ import { getConfigPath } from '../paths.js';
  */
 export class ConfigManager {
   private configPath: string;
+  private cachedConfig: AppConfig | null = null;
 
   constructor() {
     this.configPath = getConfigPath();
   }
 
   getConfig(): AppConfig {
+    if (this.cachedConfig) return { ...this.cachedConfig };
     try {
       const content = fs.readFileSync(this.configPath, 'utf8');
       const raw = JSON.parse(content) as Record<string, unknown>;
-      return this.decryptKeys(raw);
-    } catch {
+      this.cachedConfig = this.decryptKeys(raw);
+      return { ...this.cachedConfig };
+    } catch (err: unknown) {
+      // Missing file = first run: cache the empty config. Any other error
+      // (EBUSY, EACCES, truncated read…) must NOT be cached — caching it would
+      // make the next setConfig() persist only its own fields and silently
+      // wipe the user's settings.
+      if (err instanceof Error && 'code' in err && (err as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.cachedConfig = {};
+      }
       return {};
     }
   }
@@ -46,6 +56,7 @@ export class ConfigManager {
     const tmpPath = `${this.configPath}.${process.pid}.${Date.now()}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(encrypted, null, 2), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmpPath, this.configPath);
+    this.cachedConfig = updated;
     try {
       fs.chmodSync(this.configPath, 0o600);
     } catch {
@@ -65,22 +76,35 @@ export class ConfigManager {
   /** Encrypt sensitive fields before writing to disk. */
   private encryptKeys(config: AppConfig): Record<string, unknown> {
     const out: Record<string, unknown> = { ...config };
+    const secrets: Record<string, string> = {};
     for (const field of this.KEY_FIELDS) {
       const value = config[field];
-      if (typeof value !== 'string' || value === '') continue;
-      // Already encrypted/marked — don't double-encrypt
-      if (value.startsWith('enc:') || value.startsWith('plain:')) {
-        out[field] = value;
-        continue;
-      }
-      out[field] = this.encrypt(value);
+      delete out[field];
+      if (typeof value === 'string' && value !== '') secrets[field] = value;
     }
+    if (Object.keys(secrets).length > 0) out.encryptedSecrets = this.encrypt(JSON.stringify(secrets));
     return out;
   }
 
   /** Decrypt sensitive fields after reading from disk. */
   private decryptKeys(raw: Record<string, unknown>): AppConfig {
     const out: Record<string, unknown> = { ...raw };
+    const bundled = raw.encryptedSecrets;
+    delete out.encryptedSecrets;
+    if (typeof bundled === 'string' && bundled !== '') {
+      try {
+        const secrets = JSON.parse(this.decrypt(bundled)) as Record<string, unknown>;
+        for (const field of this.KEY_FIELDS) {
+          if (typeof secrets[field] === 'string') out[field] = secrets[field];
+        }
+      } catch {
+        // Corrupted secret bundle: leave keys absent so the UI requests them again.
+      }
+      return out as AppConfig;
+    }
+
+    // Legacy format stored each key as a separate encrypted field. It is read
+    // here and automatically migrated to encryptedSecrets on the next save.
     for (const field of this.KEY_FIELDS) {
       const value = raw[field];
       if (typeof value !== 'string' || value === '') continue;
@@ -119,3 +143,6 @@ export class ConfigManager {
     return stored;
   }
 }
+
+/** One process-wide instance prevents repeated macOS Keychain decryptions. */
+export const configManager = new ConfigManager();

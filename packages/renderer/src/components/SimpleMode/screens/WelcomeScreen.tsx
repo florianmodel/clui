@@ -71,7 +71,7 @@ export function WelcomeScreen({ installedProjects, onIntent, onOpenProject }: Pr
         </div>
 
         {/* Headline — privacy baked into sub */}
-        <div style={styles.headline}>What would you like to do?</div>
+        <div style={styles.headline}>What would you like to use or do?</div>
 
         {/* Search bar */}
         <div style={styles.searchRow}>
@@ -99,7 +99,8 @@ export function WelcomeScreen({ installedProjects, onIntent, onOpenProject }: Pr
 
         {/* Privacy note — subtle, below search */}
         <div style={styles.privacyNote}>
-          🔒 Runs locally · your files never leave your computer
+          Search by project name, paste a GitHub URL, or describe a task<br />
+          🔒 Installed projects and your files stay on this computer
         </div>
 
         {/* Example chips — 3, single row, no wrap */}

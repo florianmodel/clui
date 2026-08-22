@@ -13,3 +13,5 @@ export {
   describeExecution,
   resolveExecution,
 } from '@gui-bridge/shared';
+
+export { assertSafeBindingIds } from './binding-guard.js';

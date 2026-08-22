@@ -507,13 +507,17 @@ export class FolderContextService {
   }
 
   private isSafeNodeScript(name: string): boolean {
+    // Script names end up inside a command string (`npm run <name>`), so the
+    // suffix after "package:"/"test:" must be limited to characters that carry
+    // no shell meaning — never .+ (which accepts ;, |, $, backticks…).
+    const safeTarget = '[A-Za-z0-9][A-Za-z0-9:._-]*';
     return [
       /^preview$/,
       /^lint$/,
       /^typecheck$/,
       /^check$/,
-      /^package(?::.+)?$/,
-      /^test(?::.+)?$/,
+      new RegExp(`^package(?::${safeTarget})?$`),
+      new RegExp(`^test(?::${safeTarget})?$`),
     ].some((pattern) => pattern.test(name));
   }
 

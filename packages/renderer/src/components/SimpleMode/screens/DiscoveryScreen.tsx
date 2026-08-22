@@ -1,6 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
+  classifyDiscoveryInput,
+  parseGitHubRepositoryInput,
   type ProjectMeta,
+  type SearchResult,
   findCuratedToolMatches,
   friendlyProjectName,
   getToolIconForRepo,
@@ -12,7 +15,7 @@ import { SupportBadge } from '../../common/SupportBadge.js';
 interface Props {
   intent: string;
   installedProjects: ProjectMeta[];
-  onInstall: (owner: string, repo: string, name: string) => void;
+  onInstall: (owner: string, repo: string, name: string, searchResult: SearchResult) => void;
   onOpenProject: (projectId: string) => void;
   onBack: () => void;
 }
@@ -26,6 +29,18 @@ interface ResultCard {
   icon: string;
   description: string;
   why: string;
+  searchResult: SearchResult;
+}
+
+function meaningfulIcon(repo: string): string {
+  const icon = getToolIconForRepo(repo);
+  return icon === '⚙️' ? '' : icon;
+}
+
+function formatStars(stars: number): string {
+  if (stars < 1_000) return stars.toLocaleString();
+  if (stars < 1_000_000) return `${(stars / 1_000).toFixed(stars < 10_000 ? 1 : 0)}k`;
+  return `${(stars / 1_000_000).toFixed(1)}m`;
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
@@ -33,20 +48,63 @@ interface ResultCard {
 export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenProject, onBack }: Props) {
   const [state, setState] = useState<State>('loading');
   const [results, setResults] = useState<ResultCard[]>([]);
-  const [source, setSource] = useState<'local' | 'llm'>('local');
+  const [source, setSource] = useState<'local' | 'github' | 'llm'>('local');
   const [error, setError] = useState('');
   const [installingId, setInstallingId] = useState<string | null>(null);
+  const searchSeq = useRef(0);
 
   useEffect(() => {
     void search();
   }, [intent]);
 
   async function search() {
+    // Superseded searches (intent changed mid-flight) must not clobber the
+    // results of the newer one.
+    const seq = ++searchSeq.current;
+    const stale = () => seq !== searchSeq.current;
+
     setState('loading');
     setResults([]);
     setError('');
 
-    // 1. Try local curated list first — instant, no network
+    const inputKind = classifyDiscoveryInput(intent);
+    if (inputKind === 'repository') {
+      try {
+        const res = await window.electronAPI.github.search({ query: intent });
+        if (stale()) return;
+        if (!res.ok) {
+          setError(res.rateLimited
+            ? 'GitHub search is temporarily rate-limited. Paste the full owner/repository URL to retry later.'
+            : (res.error ?? 'GitHub search failed.'));
+          setState('error');
+          return;
+        }
+        const exactRef = parseGitHubRepositoryInput(intent);
+        const githubResults = exactRef ? (res.results ?? []).slice(0, 1) : (res.results ?? []).slice(0, 8);
+        if (githubResults.length === 0) {
+          setState('empty');
+          return;
+        }
+        setResults(githubResults.map((item) => ({
+          owner: item.owner,
+          repo: item.repo,
+          icon: meaningfulIcon(item.repo),
+          description: item.description || 'No repository description provided.',
+          why: exactRef ? 'Exact GitHub repository' : 'Repository name match on GitHub',
+          searchResult: item,
+        })));
+        setSource('github');
+        setState('results');
+        return;
+      } catch (err) {
+        if (stale()) return;
+        setError(err instanceof Error ? err.message : 'GitHub search failed');
+        setState('error');
+        return;
+      }
+    }
+
+    // Task descriptions keep the curated, task-oriented recommendation flow.
     const localMatches = findCuratedToolMatches(intent);
     if (localMatches.length > 0) {
       setResults(localMatches.map((t) => ({
@@ -55,6 +113,17 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
         icon: t.icon,
         description: t.description,
         why: t.why,
+        searchResult: {
+          owner: t.owner,
+          repo: t.repo,
+          fullName: `${t.owner}/${t.repo}`,
+          description: t.description,
+          stars: 0,
+          language: 'Unknown',
+          topics: [],
+          lastUpdated: '',
+          htmlUrl: `https://github.com/${t.owner}/${t.repo}`,
+        },
       })));
       setSource('local');
       setState('results');
@@ -64,6 +133,7 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
     // 2. Fall back to LLM-powered GitHub recommendation
     try {
       const res = await window.electronAPI.github.recommend({ description: intent });
+      if (stale()) return;
       if (!res.ok || !res.repos || res.repos.length === 0) {
         setState('empty');
         return;
@@ -71,13 +141,25 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
       setResults(res.repos.slice(0, 3).map((s) => ({
         owner: s.owner,
         repo: s.repo,
-        icon: getToolIconForRepo(s.repo),
+        icon: meaningfulIcon(s.repo),
         description: s.description,
         why: s.why,
+        searchResult: {
+          owner: s.owner,
+          repo: s.repo,
+          fullName: `${s.owner}/${s.repo}`,
+          description: s.description,
+          stars: 0,
+          language: 'Unknown',
+          topics: [],
+          lastUpdated: '',
+          htmlUrl: `https://github.com/${s.owner}/${s.repo}`,
+        },
       })));
       setSource('llm');
       setState('results');
     } catch (err) {
+      if (stale()) return;
       setError(err instanceof Error ? err.message : 'Search failed');
       setState('error');
     }
@@ -91,18 +173,22 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
       onOpenProject(projectId);
       return;
     }
+    if (existing?.status === 'unsupported') {
+      onOpenProject(projectId);
+      return;
+    }
 
-    if (source === 'llm') {
+    if (source !== 'local') {
       const confirmation = await window.electronAPI.dialog.confirm({
-        title: 'Try an experimental tool?',
+        title: 'Install this GitHub project?',
         message: `${card.owner}/${card.repo} is not in CLUI's curated library yet.`,
-        detail: 'CLUI will inspect it, generate an interface, and run compatibility checks. Installation or workflows may fail. Review the generated actions before using sensitive files.',
-        confirmLabel: 'Try experimental tool',
+        detail: 'CLUI will clone and inspect it. If it is a web app, its package installation and setup scripts run locally with your user permissions. Otherwise CLUI will test CLI compatibility.',
+        confirmLabel: 'Install and inspect',
       });
       if (!confirmation.confirmed) return;
     }
     setInstallingId(projectId);
-    onInstall(card.owner, card.repo, friendlyProjectName(card.repo));
+    onInstall(card.owner, card.repo, friendlyProjectName(card.repo), card.searchResult);
   }
 
   return (
@@ -128,7 +214,7 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
         {state === 'results' && (
           <>
             <div style={styles.sectionTitle}>
-              {source === 'llm' ? 'AI suggestion' : 'Best matches'}
+              {source === 'llm' ? 'AI suggestion' : source === 'github' ? 'GitHub repositories' : 'Best matches'}
             </div>
             <div style={styles.cards}>
               {results.map((card) => {
@@ -140,15 +226,22 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
                 return (
                   <div key={projectId} style={styles.card}>
                     <div style={styles.cardHeader}>
-                      <span style={styles.cardIcon}>{card.icon}</span>
+                      {card.icon && <span style={styles.cardIcon}>{card.icon}</span>}
                       <div style={styles.cardMeta}>
                         <div style={styles.cardName}>{friendlyProjectName(card.repo)}</div>
-                        <div style={styles.cardSlug}>{card.owner}/{card.repo}</div>
+                        <div style={styles.cardSubline}>
+                          <span style={styles.cardSlug}>{card.owner}/{card.repo}</span>
+                          {source === 'github' && (
+                            <span style={styles.cardStars} title={`${card.searchResult.stars.toLocaleString()} GitHub stars`}>
+                              ★ {formatStars(card.searchResult.stars)}
+                            </span>
+                          )}
+                        </div>
                       </div>
                       {isInstalled && <span style={styles.installedBadge}>Installed</span>}
                       <SupportBadge
                         tier={existing?.supportTier ?? (source === 'local' ? 'compatible' : 'experimental')}
-                        title={existing?.supportReason ?? (source === 'local' ? 'Curated recommendation with a known installation recipe.' : 'AI recommendation; compatibility is checked during setup.')}
+                        title={existing?.supportReason ?? (source === 'local' ? 'Curated recommendation with a known installation recipe.' : 'GitHub project; compatibility is checked during setup.')}
                       />
                     </div>
                     <div style={styles.cardDesc}>{card.description}</div>
@@ -178,9 +271,11 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
         {state === 'empty' && (
           <div style={styles.emptyBlock}>
             <div style={styles.emptyIcon}>🔍</div>
-            <div style={styles.emptyTitle}>No tools found for that</div>
+            <div style={styles.emptyTitle}>{classifyDiscoveryInput(intent) === 'repository' ? 'Repository not found' : 'No tools found for that'}</div>
             <div style={styles.emptyDesc}>
-              Try describing what file type you're working with, like "compress MP4 video" or "resize PNG images".
+              {classifyDiscoveryInput(intent) === 'repository'
+                ? 'Check the spelling, or paste the full GitHub URL (for example, https://github.com/owner/repository).'
+                : 'Try describing what file type you are working with, like "compress MP4 video" or "resize PNG images".'}
             </div>
             <button type="button" style={styles.primaryBtn} onClick={onBack}>
               Try again
@@ -240,7 +335,9 @@ const styles: Record<string, React.CSSProperties> = {
   cardIcon: { fontSize: 24, flexShrink: 0 },
   cardMeta: { flex: 1 },
   cardName: { fontSize: 15, fontWeight: 700, color: 'var(--text)' },
-  cardSlug: { fontSize: 11, color: 'var(--text-muted)', marginTop: 1 },
+  cardSubline: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 1 },
+  cardSlug: { fontSize: 11, color: 'var(--text-muted)' },
+  cardStars: { fontSize: 11, color: 'var(--text-muted)', whiteSpace: 'nowrap' },
   installedBadge: {
     fontSize: 10, fontWeight: 700, padding: '2px 8px',
     background: 'rgba(34,197,94,0.15)', color: 'var(--green)',

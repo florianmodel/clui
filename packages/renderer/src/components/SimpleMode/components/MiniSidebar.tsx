@@ -13,10 +13,12 @@ interface Props {
   backgroundInstalls: BackgroundInstall[];
   activeProjectId?: string;
   isFinderActive?: boolean;
+  isVoiceActive?: boolean;
   onSelectProject: (projectId: string) => void;
   onUninstall: (projectId: string) => void;
   onNewTool: () => void;
   onOpenFinder: () => void;
+  onOpenVoice: () => void;
   onOpenSettings: () => void;
 }
 
@@ -36,7 +38,7 @@ function friendlyName(repo: string): string {
   return repo.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-export function MiniSidebar({ projects, backgroundInstalls, activeProjectId, isFinderActive, onSelectProject, onUninstall, onNewTool, onOpenFinder, onOpenSettings }: Props) {
+export function MiniSidebar({ projects, backgroundInstalls, activeProjectId, isFinderActive, isVoiceActive, onSelectProject, onUninstall, onNewTool, onOpenFinder, onOpenVoice, onOpenSettings }: Props) {
   const [hovered, setHovered] = useState(false);
   const [hoveredProjectId, setHoveredProjectId] = useState<string | null>(null);
 
@@ -75,6 +77,11 @@ export function MiniSidebar({ projects, backgroundInstalls, activeProjectId, isF
       >
         <span style={styles.btnIcon}>+</span>
         {hovered && <span style={styles.btnLabel}>Add a tool</span>}
+      </button>
+
+      <button type="button" style={{ ...styles.sidebarBtn, ...(hovered ? styles.sidebarBtnExpanded : {}), ...(isVoiceActive ? styles.sidebarBtnActive : {}) }} onClick={onOpenVoice} title="Transcribe">
+        <span style={styles.btnIcon}>◉</span>
+        {hovered && <span style={styles.btnLabel}>Transcribe</span>}
       </button>
 
       <button

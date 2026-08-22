@@ -34,9 +34,17 @@ import type {
   GithubSearchResponse,
   ProjectInstallRequest,
   ProjectInstallResponse,
+  ProjectInstallCancelRequest,
+  ProjectInstallCancelResponse,
   ProjectListResponse,
   ProjectGetRequest,
   ProjectGetResponse,
+  ProjectLaunchRequest,
+  ProjectLaunchResponse,
+  ProjectWebAttachRequest,
+  ProjectWebViewResponse,
+  ProjectWebBoundsRequest,
+  ProjectWebDetachRequest,
   ProjectRemoveRequest,
   ProjectGenerateUiRequest,
   ProjectGenerateUiResponse,
@@ -76,6 +84,14 @@ import type {
   FolderRunLogEvent,
   FolderRunCompleteEvent,
   FolderRunUrlEvent,
+  VoiceHealthResponse,
+  VoiceTranscribeRequest,
+  VoiceTranscribeResponse,
+  VoiceTranscriptionGetRequest,
+  VoiceTranscriptionGetResponse,
+  VoiceTranscriptionCancelRequest,
+  VoiceTranscriptionExportRequest,
+  VoiceTranscriptionExportResponse,
 } from '@gui-bridge/shared';
 
 declare global {
@@ -144,12 +160,24 @@ declare global {
       native: {
         checkCapabilities: () => Promise<NativeCapabilities>;
       };
+      voice: {
+        checkHealth: () => Promise<VoiceHealthResponse>;
+        transcribe: (req: VoiceTranscribeRequest) => Promise<VoiceTranscribeResponse>;
+        getTranscription: (req: VoiceTranscriptionGetRequest) => Promise<VoiceTranscriptionGetResponse>;
+        cancelTranscription: (req: VoiceTranscriptionCancelRequest) => Promise<void>;
+        exportTranscription: (req: VoiceTranscriptionExportRequest) => Promise<VoiceTranscriptionExportResponse>;
+      };
       projects: {
         install: (req: ProjectInstallRequest) => Promise<ProjectInstallResponse>;
+        cancelInstall: (req: ProjectInstallCancelRequest) => Promise<ProjectInstallCancelResponse>;
         list: () => Promise<ProjectListResponse>;
         get: (req: ProjectGetRequest) => Promise<ProjectGetResponse>;
         remove: (req: ProjectRemoveRequest) => Promise<{ ok: boolean; error?: string }>;
         openFolder: (projectId: string) => Promise<void>;
+        launch: (req: ProjectLaunchRequest) => Promise<ProjectLaunchResponse>;
+        attachWebView: (req: ProjectWebAttachRequest) => Promise<ProjectWebViewResponse>;
+        updateWebViewBounds: (req: ProjectWebBoundsRequest) => Promise<ProjectWebViewResponse>;
+        detachWebView: (req: ProjectWebDetachRequest) => Promise<ProjectWebViewResponse>;
         generateUi: (req: ProjectGenerateUiRequest) => Promise<ProjectGenerateUiResponse>;
         improve: (req: ProjectImproveRequest) => Promise<ProjectImproveResponse>;
         addWorkflow: (req: WorkflowAddRequest) => Promise<WorkflowAddResponse>;

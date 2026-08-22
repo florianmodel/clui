@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { spawn } from 'child_process';
 import type { InputBinding, ResolvedExecution } from '@gui-bridge/shared';
+import { assertSafeBindingIds } from './binding-guard.js';
 import type { ExecutionResult, LogCallback } from '../docker/DockerManager.js';
 import type { IExecutor, ExecuteOptions, CaptureResult } from './IExecutor.js';
 
@@ -34,6 +35,7 @@ export class NativeExecutor implements IExecutor {
     onLog: LogCallback,
   ): Promise<ExecutionResult> {
     const { inputBindings = [], outputDir, env, timeoutMs = 5 * 60 * 1000 } = opts;
+    assertSafeBindingIds(inputBindings);
 
     const fileBindings = inputBindings.filter((binding) => binding.type === 'file_input');
     const tempInputDir = fileBindings.length > 0 ? fs.mkdtempSync(path.join(os.tmpdir(), 'clui-input-')) : null;
@@ -184,10 +186,25 @@ export class NativeExecutor implements IExecutor {
       return rewritten;
     };
 
+    // In shell mode the script was single-quote-escaped at resolve time, so
+    // substituted host paths sit inside '…' spans. A raw path containing a
+    // quote (e.g. /Users/O'Brien/…) would terminate quoting and execute the
+    // remainder as shell code. Escape embedded quotes so they stay literal.
+    const escapeForShellSpan = (value: string): string => value.replace(/'/g, `'\\''`);
+
+    const rewriteValueEscaped = (value: string): string => {
+      let rewritten = value;
+      for (const [needle, replacement] of replacements) {
+        rewritten = rewritten.replaceAll(needle, escapeForShellSpan(replacement));
+      }
+      rewritten = rewritten.replace(/\/output\b/g, escapeForShellSpan(outputDir));
+      return rewritten;
+    };
+
     if (execution.mode === 'shell') {
       return {
         ...execution,
-        shellScript: execution.shellScript ? rewriteValue(execution.shellScript) : execution.shellScript,
+        shellScript: execution.shellScript ? rewriteValueEscaped(execution.shellScript) : execution.shellScript,
       };
     }
 

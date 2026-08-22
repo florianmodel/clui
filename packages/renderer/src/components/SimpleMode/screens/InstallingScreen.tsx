@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import type { InstallProgressEvent } from '@gui-bridge/shared';
+import { useState, useEffect, useRef } from 'react';
+import type { InstallProgressEvent, SearchResult } from '@gui-bridge/shared';
 
 const STAGE_LABELS: Record<string, string> = {
   cloning:    'Downloading tool…',
@@ -31,24 +31,38 @@ interface Props {
   owner: string;
   repo: string;
   projectName: string;
+  searchResult?: SearchResult;
   onComplete: (projectId: string) => void;
   onBack: () => void;
 }
 
-export function InstallingScreen({ owner, repo, projectName, onComplete, onBack }: Props) {
+export function InstallingScreen({ owner, repo, projectName, searchResult, onComplete, onBack }: Props) {
   const projectId = `${owner}--${repo}`;
   const [stage, setStage] = useState<string>('cloning');
   const [message, setMessage] = useState('Starting…');
   const [isError, setIsError] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const [showDebug, setShowDebug] = useState(false);
+  const [debugLines, setDebugLines] = useState<string[]>([]);
+  const [isCanceling, setIsCanceling] = useState(false);
+  const [modelDownloadActive, setModelDownloadActive] = useState(false);
+  const [modelDownloadPercent, setModelDownloadPercent] = useState<number | null>(null);
+  const debugRef = useRef<HTMLPreElement>(null);
 
-  const progress = STAGE_PROGRESS[stage] ?? 50;
-  const label = STAGE_LABELS[stage] ?? message;
+  const progress = modelDownloadActive && modelDownloadPercent !== null
+    ? 45 + Math.round(modelDownloadPercent * 0.4)
+    : (STAGE_PROGRESS[stage] ?? 50);
+  const label = modelDownloadActive ? 'Downloading application models…' : (STAGE_LABELS[stage] ?? message);
 
   useEffect(() => {
     setIsError(false);
     setErrorMessage('');
+    setIsCanceling(false);
+    setModelDownloadActive(false);
+    setModelDownloadPercent(null);
+    setDebugLines([`[${new Date().toLocaleTimeString()}] Starting installation for ${owner}/${repo}`]);
+    let completeTimer: ReturnType<typeof setTimeout> | undefined;
     // Fresh install or schema generation for an already-installed project with no UI yet
     void window.electronAPI.projects.get({ projectId }).then((existing) => {
       if (existing.ok && existing.meta?.status === 'no-schema') {
@@ -58,7 +72,7 @@ export function InstallingScreen({ owner, repo, projectName, onComplete, onBack 
       return window.electronAPI.projects.install({
         owner,
         repo,
-        searchResult: {
+        searchResult: searchResult ?? {
           owner, repo,
           fullName: `${owner}/${repo}`,
           description: projectName,
@@ -74,18 +88,46 @@ export function InstallingScreen({ owner, repo, projectName, onComplete, onBack 
       if (event.projectId !== projectId) return;
       setStage(event.stage);
       setMessage(event.message);
+      if (event.stage === 'installing' && /model|public\/models/i.test(event.message)) {
+        setModelDownloadActive(true);
+      }
+      const percentMatch = event.message.match(/Progress:\s*(\d+)%/i);
+      if (percentMatch) setModelDownloadPercent(Number(percentMatch[1]));
+      if (event.stage !== 'installing') setModelDownloadActive(false);
+      setDebugLines((lines) => [...lines, `[${new Date().toLocaleTimeString()}] [${event.stage}] ${event.message}`].slice(-500));
 
       if (event.stage === 'complete') {
         // Brief pause so user sees "All set!" before navigating
-        setTimeout(() => onComplete(projectId), 800);
+        completeTimer = setTimeout(() => onComplete(projectId), 800);
       } else if (event.stage === 'error') {
         setIsError(true);
         setErrorMessage(event.message);
       }
     });
 
-    return cleanup;
+    return () => {
+      cleanup();
+      // Pressing Back during the pause must not force navigation afterwards.
+      if (completeTimer) clearTimeout(completeTimer);
+    };
   }, [attempt]);
+
+  useEffect(() => {
+    if (showDebug && debugRef.current) debugRef.current.scrollTop = debugRef.current.scrollHeight;
+  }, [debugLines, showDebug]);
+
+  async function cancelInstallation() {
+    setIsCanceling(true);
+    const result = await window.electronAPI.projects.cancelInstall({ projectId });
+    if (!result.ok || !result.canceled) {
+      setIsCanceling(false);
+      setDebugLines((lines) => [...lines, `[${new Date().toLocaleTimeString()}] Cancel is not available during the current stage.`]);
+    }
+  }
+
+  function copyDebugLog() {
+    void window.electronAPI.clipboard.write(debugLines.join('\n'));
+  }
 
   return (
     <div style={styles.root}>
@@ -119,6 +161,9 @@ export function InstallingScreen({ owner, repo, projectName, onComplete, onBack 
 
             {/* Detail message — raw progress line */}
             <div style={styles.detailMsg}>{message}</div>
+            {modelDownloadActive && (
+              <div style={styles.longRunningNote}>Model downloads can take several minutes. Progress continues as long as data is arriving.</div>
+            )}
 
             {/* Steps */}
             <div style={styles.steps}>
@@ -147,8 +192,26 @@ export function InstallingScreen({ owner, repo, projectName, onComplete, onBack 
                   );
                 })}
             </div>
+            <button type="button" style={styles.cancelBtn} onClick={() => void cancelInstallation()} disabled={isCanceling}>
+              {isCanceling ? 'Canceling…' : 'Cancel setup'}
+            </button>
           </>
         )}
+
+        <div style={styles.debugSection}>
+          <button type="button" style={styles.debugToggle} onClick={() => setShowDebug((visible) => !visible)}>
+            {showDebug ? 'Hide debug details' : 'Show debug details'}
+          </button>
+          {showDebug && (
+            <div style={styles.debugPanel}>
+              <div style={styles.debugHeader}>
+                <span>Live installation log</span>
+                <button type="button" style={styles.copyBtn} onClick={copyDebugLog}>Copy</button>
+              </div>
+              <pre ref={debugRef} style={styles.debugLog}>{debugLines.join('\n')}</pre>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -184,6 +247,7 @@ const styles: Record<string, React.CSSProperties> = {
     textAlign: 'center' as const, minHeight: 16, fontFamily: 'monospace',
     maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const,
   },
+  longRunningNote: { marginTop: -10, fontSize: 11, color: 'var(--text-muted)', textAlign: 'center', lineHeight: 1.4 },
   steps: {
     width: '100%', display: 'flex', flexDirection: 'column', gap: 10,
     marginTop: 8,
@@ -225,4 +289,18 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '10px 20px', borderRadius: 10, border: 'none', background: 'var(--accent)',
     color: 'var(--bg)', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
   },
+  cancelBtn: {
+    padding: '8px 14px', borderRadius: 8, border: '1px solid var(--border)',
+    background: 'transparent', color: 'var(--text-muted)', fontSize: 12,
+    cursor: 'pointer', fontFamily: 'inherit',
+  },
+  debugSection: { width: '100%', display: 'flex', flexDirection: 'column', gap: 8 },
+  debugToggle: {
+    alignSelf: 'center', border: 'none', background: 'transparent', color: 'var(--text-muted)',
+    fontSize: 12, cursor: 'pointer', textDecoration: 'underline', fontFamily: 'inherit',
+  },
+  debugPanel: { border: '1px solid var(--border)', borderRadius: 10, overflow: 'hidden', background: '#090a0b' },
+  debugHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '7px 10px', borderBottom: '1px solid var(--border)', color: '#aeb4bd', fontSize: 11 },
+  copyBtn: { border: 'none', background: 'transparent', color: '#aeb4bd', fontSize: 11, cursor: 'pointer' },
+  debugLog: { margin: 0, padding: 10, height: 180, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: '#c9d1d9', fontSize: 10, lineHeight: 1.5, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', textAlign: 'left' },
 };

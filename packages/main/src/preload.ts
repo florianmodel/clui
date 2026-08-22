@@ -33,9 +33,17 @@ import {
   type GithubSearchResponse,
   type ProjectInstallRequest,
   type ProjectInstallResponse,
+  type ProjectInstallCancelRequest,
+  type ProjectInstallCancelResponse,
   type ProjectListResponse,
   type ProjectGetRequest,
   type ProjectGetResponse,
+  type ProjectLaunchRequest,
+  type ProjectLaunchResponse,
+  type ProjectWebAttachRequest,
+  type ProjectWebViewResponse,
+  type ProjectWebBoundsRequest,
+  type ProjectWebDetachRequest,
   type ProjectRemoveRequest,
   type ProjectGenerateUiRequest,
   type ProjectGenerateUiResponse,
@@ -75,6 +83,14 @@ import {
   type FolderRunLogEvent,
   type FolderRunCompleteEvent,
   type FolderRunUrlEvent,
+  type VoiceHealthResponse,
+  type VoiceTranscribeRequest,
+  type VoiceTranscribeResponse,
+  type VoiceTranscriptionGetRequest,
+  type VoiceTranscriptionGetResponse,
+  type VoiceTranscriptionCancelRequest,
+  type VoiceTranscriptionExportRequest,
+  type VoiceTranscriptionExportResponse,
 } from '@gui-bridge/shared';
 
 // ── Drag-and-drop path resolution (Electron 32+) ──────────────────────────────
@@ -167,12 +183,24 @@ export interface ElectronAPI {
   native: {
     checkCapabilities: () => Promise<NativeCapabilities>;
   };
+  voice: {
+    checkHealth: () => Promise<VoiceHealthResponse>;
+    transcribe: (req: VoiceTranscribeRequest) => Promise<VoiceTranscribeResponse>;
+    getTranscription: (req: VoiceTranscriptionGetRequest) => Promise<VoiceTranscriptionGetResponse>;
+    cancelTranscription: (req: VoiceTranscriptionCancelRequest) => Promise<void>;
+    exportTranscription: (req: VoiceTranscriptionExportRequest) => Promise<VoiceTranscriptionExportResponse>;
+  };
   projects: {
     install: (req: ProjectInstallRequest) => Promise<ProjectInstallResponse>;
+    cancelInstall: (req: ProjectInstallCancelRequest) => Promise<ProjectInstallCancelResponse>;
     list: () => Promise<ProjectListResponse>;
     get: (req: ProjectGetRequest) => Promise<ProjectGetResponse>;
     remove: (req: ProjectRemoveRequest) => Promise<{ ok: boolean; error?: string }>;
-    openFolder: (projectId: string) => Promise<void>;
+        openFolder: (projectId: string) => Promise<void>;
+    launch: (req: ProjectLaunchRequest) => Promise<ProjectLaunchResponse>;
+    attachWebView: (req: ProjectWebAttachRequest) => Promise<ProjectWebViewResponse>;
+    updateWebViewBounds: (req: ProjectWebBoundsRequest) => Promise<ProjectWebViewResponse>;
+    detachWebView: (req: ProjectWebDetachRequest) => Promise<ProjectWebViewResponse>;
     generateUi: (req: ProjectGenerateUiRequest) => Promise<ProjectGenerateUiResponse>;
     improve: (req: ProjectImproveRequest) => Promise<ProjectImproveResponse>;
     addWorkflow: (req: WorkflowAddRequest) => Promise<WorkflowAddResponse>;
@@ -304,10 +332,19 @@ const api: ElectronAPI = {
     checkCapabilities: (): Promise<NativeCapabilities> =>
       ipcRenderer.invoke(IPCChannel.NATIVE_CHECK_CAPABILITIES),
   },
+  voice: {
+    checkHealth: () => ipcRenderer.invoke(IPCChannel.VOICE_HEALTH),
+    transcribe: (req: VoiceTranscribeRequest) => ipcRenderer.invoke(IPCChannel.VOICE_TRANSCRIBE, req),
+    getTranscription: (req: VoiceTranscriptionGetRequest) => ipcRenderer.invoke(IPCChannel.VOICE_TRANSCRIPTION_GET, req),
+    cancelTranscription: (req: VoiceTranscriptionCancelRequest) => ipcRenderer.invoke(IPCChannel.VOICE_TRANSCRIPTION_CANCEL, req),
+    exportTranscription: (req: VoiceTranscriptionExportRequest) => ipcRenderer.invoke(IPCChannel.VOICE_TRANSCRIPTION_EXPORT, req),
+  },
 
   projects: {
     install: (req: ProjectInstallRequest) =>
       ipcRenderer.invoke(IPCChannel.PROJECT_INSTALL, req),
+    cancelInstall: (req: ProjectInstallCancelRequest) =>
+      ipcRenderer.invoke(IPCChannel.PROJECT_INSTALL_CANCEL, req),
     list: () =>
       ipcRenderer.invoke(IPCChannel.PROJECT_LIST),
     get: (req: ProjectGetRequest) =>
@@ -316,6 +353,14 @@ const api: ElectronAPI = {
       ipcRenderer.invoke(IPCChannel.PROJECT_REMOVE, req),
     openFolder: (projectId: string) =>
       ipcRenderer.invoke(IPCChannel.PROJECT_OPEN_FOLDER, projectId),
+    launch: (req: ProjectLaunchRequest) =>
+      ipcRenderer.invoke(IPCChannel.PROJECT_LAUNCH, req),
+    attachWebView: (req: ProjectWebAttachRequest) =>
+      ipcRenderer.invoke(IPCChannel.PROJECT_WEB_ATTACH, req),
+    updateWebViewBounds: (req: ProjectWebBoundsRequest) =>
+      ipcRenderer.invoke(IPCChannel.PROJECT_WEB_BOUNDS, req),
+    detachWebView: (req: ProjectWebDetachRequest) =>
+      ipcRenderer.invoke(IPCChannel.PROJECT_WEB_DETACH, req),
     generateUi: (req: ProjectGenerateUiRequest) =>
       ipcRenderer.invoke(IPCChannel.PROJECT_GENERATE_UI, req),
     improve: (req: ProjectImproveRequest) =>

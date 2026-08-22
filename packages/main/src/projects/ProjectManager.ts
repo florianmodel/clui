@@ -24,10 +24,20 @@ import { getProjectsDir } from '../paths.js';
 import { ExecutorRouter } from '../executor/ExecutorRouter.js';
 import { InstallStateStore } from './InstallStateStore.js';
 import { WorkflowVerifier } from './WorkflowVerifier.js';
+import { SchemaValidator } from '../analyzer/SchemaValidator.js';
+import { WebAppDetector, WebAppRuntime } from '../web/index.js';
 
 const execFileAsync = promisify(execFile);
 const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 const REPO_RE = /^[A-Za-z0-9._-]+$/;
+
+export interface ProjectManagerOptions {
+  /**
+   * Invoked before a detected web application's repository scripts (npm
+   * install/setup) run on the host. Returning false aborts the installation.
+   */
+  confirmWebAppScripts?: (info: { repo: string; scripts: string[] }) => Promise<boolean>;
+}
 
 export class ProjectManager {
   private projectsDir: string;
@@ -39,8 +49,13 @@ export class ProjectManager {
   private installState = new InstallStateStore();
   private verifier = new WorkflowVerifier();
   private executorRouter: ExecutorRouter;
+  private webApps = new WebAppRuntime();
+  private schemaValidator = new SchemaValidator();
+  private readonly confirmWebAppScripts?: ProjectManagerOptions['confirmWebAppScripts'];
+  /** Serializes install/update/remove per project id. */
+  private projectLocks = new Map<string, Promise<unknown>>();
 
-  constructor(docker: DockerManager, private scriptsDir: string) {
+  constructor(docker: DockerManager, private scriptsDir: string, options?: ProjectManagerOptions) {
     this.docker = docker;
     this.projectsDir = getProjectsDir();
     this.cloner = new ProjectCloner();
@@ -48,6 +63,37 @@ export class ProjectManager {
     this.registry = new TemplateRegistry();
     this.nativeInstall = new NativeInstallManager();
     this.executorRouter = new ExecutorRouter(docker);
+    this.confirmWebAppScripts = options?.confirmWebAppScripts;
+  }
+
+  /**
+   * Run an operation while holding the per-project lock. Operations for the
+   * same project are serialized, so a concurrent install cannot corrupt a
+   * clone mid-flight and remove/update cannot race an active install.
+   */
+  private async withProjectLock<T>(projectId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.projectLocks.get(projectId) ?? Promise.resolve();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const current = previous.catch(() => {}).then(() => held);
+    this.projectLocks.set(projectId, current);
+    await previous.catch(() => {});
+    try {
+      return await operation();
+    } finally {
+      release();
+      void current.catch(() => {}).then(() => {
+        if (this.projectLocks.get(projectId) === current) this.projectLocks.delete(projectId);
+      });
+    }
+  }
+
+  /** Write JSON via temp file + rename so crashes never leave truncated files. */
+  private writeJsonAtomic(filePath: string, data: unknown): void {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(tmpPath, filePath);
   }
 
   /**
@@ -69,8 +115,20 @@ export class ProjectManager {
     if (!OWNER_RE.test(owner) || !REPO_RE.test(repo) || repo === '.' || repo === '..') {
       throw new Error('Invalid GitHub repository identifier.');
     }
-
     const projectId = `${owner}--${repo}`;
+    return this.withProjectLock(projectId, () =>
+      this.doInstall(owner, repo, projectId, searchResult, llmClient, onProgress),
+    );
+  }
+
+  private async doInstall(
+    owner: string,
+    repo: string,
+    projectId: string,
+    searchResult: SearchResult,
+    llmClient: ILLMClient | null,
+    onProgress: (event: InstallProgressEvent) => void,
+  ): Promise<ProjectMeta> {
     const imageTag = `gui-bridge-${projectId}`.toLowerCase();
     const knownEntry = KnownToolRegistry.lookup(projectId);
 
@@ -92,17 +150,102 @@ export class ProjectManager {
       const stack = StackDetector.detect(repoDir);
       send('detecting', `Detected: ${stack.language}${stack.framework && stack.framework !== 'unknown' ? ` + ${stack.framework}` : ''}`);
 
+      // Web repositories have a runnable UI already. They should not be forced
+      // through the CLI analyzer/schema pipeline.
+      const webApp = WebAppDetector.detect(repoDir);
+      if (webApp) {
+        // npm install/setup executes repository-controlled lifecycle scripts on
+        // the host. Require an explicit, per-install user consent.
+        const scripts = [
+          `npm ${fs.existsSync(path.join(repoDir, 'package-lock.json')) ? 'ci' : 'install'}`,
+          webApp.setupScript ? `npm run ${webApp.setupScript}` : null,
+          webApp.startScript ? `npm run ${webApp.startScript} (at launch)` : null,
+        ].filter((value): value is string => !!value);
+        if (this.confirmWebAppScripts) {
+          const approved = await this.confirmWebAppScripts({ repo, scripts });
+          if (!approved) {
+            throw new Error('Installation canceled — repository scripts were not approved.');
+          }
+        }
+        send('installing', 'Preparing the local web application…');
+        await this.webApps.install(projectId, repoDir, webApp, (message) => send('installing', message));
+
+        const meta: ProjectMeta = {
+          projectId,
+          owner,
+          repo,
+          fullName: `${owner}/${repo}`,
+          description: searchResult.description,
+          language: searchResult.language,
+          stars: searchResult.stars,
+          installedAt: new Date().toISOString(),
+          dockerImage: '',
+          status: 'ready',
+          supportTier: 'experimental',
+          supportReason: 'Runnable web application detected. CLUI installed it locally; repository scripts run with your user permissions.',
+          repoDir,
+          commitSha,
+          projectType: 'web-app',
+          executionMode: 'web',
+          webApp,
+        };
+        this.saveMeta(meta);
+        send('complete', 'Web application installed and ready to launch!');
+        return meta;
+      }
+
+      if (!knownEntry && !stack.analyzerCommand) {
+        const reason = 'CLUI could not find a runnable web application or a command-line entrypoint in this repository.';
+        const meta: ProjectMeta = {
+          projectId,
+          owner,
+          repo,
+          fullName: `${owner}/${repo}`,
+          description: searchResult.description,
+          language: searchResult.language,
+          stars: searchResult.stars,
+          installedAt: new Date().toISOString(),
+          dockerImage: '',
+          status: 'unsupported',
+          supportTier: 'unsupported',
+          supportReason: reason,
+          repoDir,
+          commitSha,
+          projectType: 'cli',
+        };
+        this.saveMeta(meta);
+        send('complete', reason);
+        return meta;
+      }
+
       // Step 2.5: Registry check — silent, ≤2s, falls through on any failure
       send('registry', 'Checking community templates…');
       const registryHit = await this.registry.lookup(owner, repo);
+      let registrySchema: UISchema | null = null;
 
       if (registryHit) {
+        // Registry content is remote and community-maintained — treat it with
+        // the same distrust as LLM output. A hit that fails structural or
+        // safety validation falls through to the normal generation pipeline.
+        try {
+          this.schemaValidator.validate(registryHit.schema);
+          const dangerous = this.schemaValidator.findDangerousWorkflowIds(registryHit.schema);
+          if (dangerous.length > 0) {
+            throw new Error(`dangerous shell constructs in workflow(s): ${dangerous.join(', ')}`);
+          }
+          registrySchema = registryHit.schema;
+        } catch (err: unknown) {
+          const reason = err instanceof Error ? err.message : String(err);
+          send('registry', `Community template rejected (${reason}) — generating locally instead…`);
+        }
+      }
+
+      if (registrySchema && registryHit) {
         // Found a pre-generated schema — skip analyze + LLM
         send('registry', 'Found community template — skipping AI generation ✓');
 
         const schemaPath = path.join(this.getProjectDir(projectId), 'schema.json');
-        fs.mkdirSync(path.dirname(schemaPath), { recursive: true });
-        fs.writeFileSync(schemaPath, JSON.stringify(registryHit.schema, null, 2), 'utf8');
+        this.writeJsonAtomic(schemaPath, registrySchema);
 
         // Still need Docker image for execution
         const imageAlreadyBuilt = await this.docker.imageExists(imageTag);
@@ -134,7 +277,7 @@ export class ProjectManager {
         };
 
         send('verifying', 'Running compatibility checks…');
-        meta = await this.verifyAndClassify(meta, registryHit.schema, !!knownEntry, registryHit.fixtureTested);
+        meta = await this.verifyAndClassify(meta, registrySchema, !!knownEntry, registryHit.fixtureTested);
 
         this.saveMeta(meta);
         send('complete', meta.supportTier === 'unsupported' ? 'Installed, but verification found compatibility problems.' : `Ready to use! (${meta.supportTier === 'verified' ? 'Verified' : 'Compatible'} template)`);
@@ -166,6 +309,7 @@ export class ProjectManager {
           const result = await this.nativeInstall.install(
             knownEntry!,
             (stream, line) => send('installing', line),
+            projectId,
           );
           if (!result.ok) {
             throw new Error(`Installation failed: ${result.error}`);
@@ -222,9 +366,15 @@ export class ProjectManager {
         send('generating', 'Generating interface with AI…');
         try {
           const { schema } = await llmClient.generateUISchema(dump, schemaImageKey);
+          // Hard gate before anything reaches disk (Analyzer enforces the same
+          // rule for its own pipeline — this covers direct LLM clients).
+          this.schemaValidator.validate(schema);
+          const dangerous = this.schemaValidator.findDangerousWorkflowIds(schema);
+          if (dangerous.length > 0) {
+            throw new Error(`generated workflow(s) ${dangerous.join(', ')} contain powerful shell constructs`);
+          }
           schemaPath = path.join(this.getProjectDir(projectId), 'schema.json');
-          fs.mkdirSync(path.dirname(schemaPath), { recursive: true });
-          fs.writeFileSync(schemaPath, JSON.stringify(schema, null, 2), 'utf8');
+          this.writeJsonAtomic(schemaPath, schema);
           status = 'ready';
           schemaSource = 'llm';
           send('generating', 'Interface generated!');
@@ -255,6 +405,7 @@ export class ProjectManager {
         analyzerCommand: useNative && nativeBinary
           ? [nativeBinary]
           : this.buildAnalyzerCommand(stack, knownEntry),
+        projectType: 'cli',
         ...(useNative && nativeBinary ? {
           executionMode: 'native' as const,
           nativeBinary,
@@ -307,6 +458,14 @@ export class ProjectManager {
     llmClient: ILLMClient,
     onProgress: (event: InstallProgressEvent) => void,
   ): Promise<UISchema> {
+    return this.withProjectLock(projectId, () => this.doGenerateSchema(projectId, llmClient, onProgress));
+  }
+
+  private async doGenerateSchema(
+    projectId: string,
+    llmClient: ILLMClient,
+    onProgress: (event: InstallProgressEvent) => void,
+  ): Promise<UISchema> {
     const meta = this.getMeta(projectId);
     if (!meta) throw new Error(`Project "${projectId}" not found`);
 
@@ -331,9 +490,15 @@ export class ProjectManager {
       : meta.dockerImage;
     const { schema } = await llmClient.generateUISchema(dump, schemaImageKey);
 
+    // Hard gate before anything reaches disk
+    this.schemaValidator.validate(schema);
+    const dangerous = this.schemaValidator.findDangerousWorkflowIds(schema);
+    if (dangerous.length > 0) {
+      throw new Error(`Generated workflow(s) ${dangerous.join(', ')} contain powerful shell constructs.`);
+    }
+
     const schemaPath = path.join(this.getProjectDir(projectId), 'schema.json');
-    fs.mkdirSync(path.dirname(schemaPath), { recursive: true });
-    fs.writeFileSync(schemaPath, JSON.stringify(schema, null, 2), 'utf8');
+    this.writeJsonAtomic(schemaPath, schema);
 
     // Update meta
     let updatedMeta: ProjectMeta = {
@@ -406,7 +571,12 @@ export class ProjectManager {
   }
 
   async uninstall(projectId: string): Promise<void> {
+    await this.withProjectLock(projectId, () => this.doUninstall(projectId));
+  }
+
+  private async doUninstall(projectId: string): Promise<void> {
     const meta = this.getMeta(projectId);
+    this.webApps.stop(projectId);
     if (meta?.dockerImage) {
       await this.docker.removeImage(meta.dockerImage);
     }
@@ -424,10 +594,32 @@ export class ProjectManager {
     return meta ? this.getProjectDir(projectId) : null;
   }
 
-  /** Check whether the upstream repo has new commits since the last install. */
-  async checkForUpdates(projectId: string): Promise<{ hasUpdate: boolean; behindBy: number }> {
+  async launch(projectId: string): Promise<string> {
     const meta = this.getMeta(projectId);
-    if (!meta?.repoDir) return { hasUpdate: false, behindBy: 0 };
+    if (!meta) throw new Error(`Project "${projectId}" not found.`);
+    if (meta.projectType !== 'web-app' || !meta.webApp) {
+      throw new Error(`${meta.fullName} is not a launchable web application.`);
+    }
+    return this.webApps.launch(projectId, meta.repoDir, meta.webApp);
+  }
+
+  stopWebApp(projectId: string): void {
+    this.webApps.stop(projectId);
+  }
+
+  cancelInstallation(projectId: string): boolean {
+    if (this.webApps.cancelInstall(projectId)) return true;
+    return this.nativeInstall.cancel(projectId);
+  }
+
+  stopAllWebApps(): void {
+    this.webApps.stopAll();
+  }
+
+  /** Check whether the upstream repo has new commits since the last install. */
+  async checkForUpdates(projectId: string): Promise<{ hasUpdate: boolean; behindBy: number; checked: boolean }> {
+    const meta = this.getMeta(projectId);
+    if (!meta?.repoDir) return { hasUpdate: false, behindBy: 0, checked: false };
 
     try {
       await execFileAsync('git', ['fetch', 'origin', '--quiet'], { cwd: meta.repoDir, timeout: 60_000 });
@@ -437,14 +629,24 @@ export class ProjectManager {
         { cwd: meta.repoDir, timeout: 15_000 },
       );
       const behindBy = parseInt(stdout.trim(), 10) || 0;
-      return { hasUpdate: behindBy > 0, behindBy };
+      return { hasUpdate: behindBy > 0, behindBy, checked: true };
     } catch {
-      return { hasUpdate: false, behindBy: 0 };
+      // Distinguish "checked, up to date" from "could not check" so the UI
+      // never tells the user they are current when the check itself failed.
+      return { hasUpdate: false, behindBy: 0, checked: false };
     }
   }
 
   /** Pull latest commits, rebuild Docker image, regenerate schema. */
   async applyUpdate(
+    projectId: string,
+    llmClient: ILLMClient,
+    onProgress: (event: InstallProgressEvent) => void,
+  ): Promise<UISchema> {
+    return this.withProjectLock(projectId, () => this.doApplyUpdate(projectId, llmClient, onProgress));
+  }
+
+  private async doApplyUpdate(
     projectId: string,
     llmClient: ILLMClient,
     onProgress: (event: InstallProgressEvent) => void,
@@ -490,20 +692,28 @@ export class ProjectManager {
       : meta.dockerImage;
     const { schema } = await llmClient.generateUISchema(dump, schemaImageKey);
 
-    const schemaPath = path.join(this.getProjectDir(projectId), 'schema.json');
-    fs.mkdirSync(path.dirname(schemaPath), { recursive: true });
-    fs.writeFileSync(schemaPath, JSON.stringify(schema, null, 2), 'utf8');
+    // Hard gate + verify BEFORE any write: if generation or verification fails,
+    // the previous schema stays on disk and meta still describes it.
+    this.schemaValidator.validate(schema);
+    const dangerous = this.schemaValidator.findDangerousWorkflowIds(schema);
+    if (dangerous.length > 0) {
+      throw new Error(`Regenerated workflow(s) ${dangerous.join(', ')} contain powerful shell constructs.`);
+    }
 
     let updatedMeta: ProjectMeta = {
       ...meta,
       status: 'ready',
-      schemaPath,
+      schemaPath: meta.schemaPath,
       schemaSource: 'llm',
       analyzerCommand,
       installedAt: new Date().toISOString(),
     };
     send('verifying', 'Re-checking compatibility after the update…');
     updatedMeta = await this.verifyAndClassify(updatedMeta, schema, !!knownEntry);
+
+    const schemaPath = path.join(this.getProjectDir(projectId), 'schema.json');
+    this.writeJsonAtomic(schemaPath, schema);
+    updatedMeta = { ...updatedMeta, schemaPath };
     this.saveMeta(updatedMeta);
     send('complete', updatedMeta.supportTier === 'unsupported' ? 'Updated, but compatibility checks need attention.' : 'Updated!');
 
@@ -511,9 +721,7 @@ export class ProjectManager {
   }
 
   private saveMeta(meta: ProjectMeta): void {
-    const dir = this.getProjectDir(meta.projectId);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8');
+    this.writeJsonAtomic(path.join(this.getProjectDir(meta.projectId), 'meta.json'), meta);
   }
 
   private async verifyAndClassify(meta: ProjectMeta, schema: UISchema, knownTool: boolean, fixtureAttested = false): Promise<ProjectMeta> {

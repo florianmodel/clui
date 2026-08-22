@@ -58,6 +58,17 @@ export function GuidedForm({ schema, projectId, schemaSource, initialValues, con
   const isRunningRef = useRef(false);
   const activeRunIdRef = useRef<string | null>(null);
   const trustConfirmedRef = useRef(false);
+  // Live run listeners, kept in refs so unmount mid-run can unsubscribe.
+  const cleanupLogRef = useRef<(() => void) | null>(null);
+  const cleanupCompleteRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+      cleanupLogRef.current?.();
+      cleanupCompleteRef.current?.();
+    };
+  }, []);
 
   const currentStep = visibleSteps[stepIndex];
   const isLast = stepIndex === visibleSteps.length - 1;
@@ -182,12 +193,15 @@ export function GuidedForm({ schema, projectId, schemaSource, initialValues, con
         errorOutputRef.current += event.line + '\n';
       }
     });
+    cleanupLogRef.current = cleanupLog;
 
     const cleanupComplete = window.electronAPI.on.complete((event: ExecCompleteEvent) => {
       if (!runId || event.runId !== runId) return;
       if (timerRef.current) clearInterval(timerRef.current);
       cleanupLog();
       cleanupComplete();
+      cleanupLogRef.current = null;
+      cleanupCompleteRef.current = null;
       isRunningRef.current = false;
       activeRunIdRef.current = null;
 
@@ -214,6 +228,8 @@ export function GuidedForm({ schema, projectId, schemaSource, initialValues, con
         if (timerRef.current) clearInterval(timerRef.current);
         cleanupLog();
         cleanupComplete();
+        cleanupLogRef.current = null;
+        cleanupCompleteRef.current = null;
         isRunningRef.current = false;
         activeRunIdRef.current = null;
         setRunState('error');
@@ -227,6 +243,8 @@ export function GuidedForm({ schema, projectId, schemaSource, initialValues, con
       if (timerRef.current) clearInterval(timerRef.current);
       cleanupLog();
       cleanupComplete();
+      cleanupLogRef.current = null;
+      cleanupCompleteRef.current = null;
       isRunningRef.current = false;
       activeRunIdRef.current = null;
       setRunState('error');

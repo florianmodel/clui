@@ -55,16 +55,21 @@ export class DockerManager {
   // ── Health ─────────────────────────────────────────────────────────────
 
   async checkHealth(): Promise<{ ok: boolean; version?: string; error?: string }> {
+    // 5-second timeout prevents UI freeze when the Docker socket exists but the
+    // daemon hangs. The timer is always cleared so no dangling probes pile up
+    // when the health monitor polls every few seconds.
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      // 5-second timeout prevents UI freeze when the Docker socket exists but the daemon hangs.
-      const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Docker health check timed out after 5s')), 5_000),
-      );
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Docker health check timed out after 5s')), 5_000);
+      });
       const info = await Promise.race([this.docker.version(), timeoutPromise]);
       return { ok: true, version: info.Version };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return { ok: false, error: msg };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -195,6 +200,7 @@ export class DockerManager {
           NetworkMode: network,
           Memory: 2 * 1024 * 1024 * 1024,  // 2 GB
           NanoCpus: 2 * 1e9,               // 2 CPUs
+          PidsLimit: 128,                  // blunt fork bombs inside the container
           AutoRemove: true,
         },
         AttachStdout: true,

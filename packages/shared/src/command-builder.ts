@@ -40,7 +40,8 @@ function quoteForPreview(value: string): string {
     : value;
 }
 
-function shellEscape(value: string): string {
+/** POSIX single-quote escaping — safe to embed inside '…' in a shell script. */
+export function shellEscape(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 

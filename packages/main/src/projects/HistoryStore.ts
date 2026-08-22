@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import * as os from 'os';
 import type { RunRecord } from '@gui-bridge/shared';
+import { getProjectsDir } from '../paths.js';
 
 const MAX_RECORDS = 100;
 
@@ -9,14 +9,26 @@ export class HistoryStore {
   private projectsDir: string;
 
   constructor() {
-    this.projectsDir = path.join(os.homedir(), '.gui-bridge', 'projects');
+    this.projectsDir = getProjectsDir();
   }
 
+  /**
+   * Resolve the history file for a project, refusing ids that would escape the
+   * projects root. projectId arrives from the renderer, so it is untrusted —
+   * "../x" must never turn into a read/write/delete outside our data dir.
+   */
   private historyPath(projectId: string): string {
-    return path.join(this.projectsDir, projectId, 'history.json');
+    const root = path.resolve(this.projectsDir);
+    const resolved = path.resolve(root, projectId, 'history.json');
+    if (resolved !== root && resolved.startsWith(root + path.sep)) {
+      return resolved;
+    }
+    throw new Error('Invalid project id.');
   }
 
   private readAll(projectId: string): RunRecord[] {
+    // Guard first (outside try): an invalid project id must be rejected, not
+    // silently treated as "no history".
     const p = this.historyPath(projectId);
     try {
       const raw = fs.readFileSync(p, 'utf8');
@@ -40,11 +52,10 @@ export class HistoryStore {
   }
 
   clear(projectId: string): void {
-    const p = this.historyPath(projectId);
     try {
-      fs.unlinkSync(p);
+      fs.unlinkSync(this.historyPath(projectId));
     } catch {
-      // file didn't exist — that's fine
+      // file didn't exist or id was invalid — either way there is nothing to clear
     }
   }
 }
