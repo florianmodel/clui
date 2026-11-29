@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { ArtifactExportAPI, ExportJob, SourceBuildAPI } from '@gui-bridge/shared';
+import type { ArtifactExportAPI, AssistantAPI, CreationsAPI, ExportJob, SourceBuildAPI } from '@gui-bridge/shared';
 import {
   IPCChannel,
   type DockerBuildRequest,
@@ -122,6 +122,8 @@ let lastDroppedPaths: string[] = [];
 export interface ElectronAPI {
   sourceBuilds: SourceBuildAPI;
   exports: ArtifactExportAPI;
+  assistant: AssistantAPI;
+  creations: CreationsAPI;
   app: {
     getDesktopPath: () => Promise<string>;
     notify: (req: AppNotifyRequest) => Promise<void>;
@@ -236,6 +238,18 @@ const api: ElectronAPI = {
     cancel: (req) => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_CANCEL, req),
     openRun: (req) => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_OPEN_RUN, req),
     saveWorkflow: () => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_SAVE_WORKFLOW),
+  },
+  assistant: {
+    turn: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_TURN, req),
+    plan: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_PLAN, req),
+    build: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_BUILD, req),
+    end: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_END, req),
+  },
+  creations: {
+    list: () => ipcRenderer.invoke(IPCChannel.CREATIONS_LIST),
+    open: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_OPEN, req),
+    showInFolder: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_SHOW, req),
+    remove: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_REMOVE, req),
   },
   exports: {
     inspect: (req) => ipcRenderer.invoke(IPCChannel.EXPORT_INSPECT, req),

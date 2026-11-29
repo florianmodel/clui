@@ -35,6 +35,9 @@
     },
     "mac": {
       "hardenedRuntime": true,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "CLUI uses the microphone so you can describe what you need by voice."
+      },
       "target": [
         {
           "target": "dmg",

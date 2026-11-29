@@ -29,6 +29,11 @@ export function getToolsDir(): string {
   return path.join(getUserDataDir(), 'tools');
 }
 
+/** Things CLUI made for the person (pages built from a spoken request). */
+export function getCreationsDir(): string {
+  return path.join(getUserDataDir(), 'creations');
+}
+
 export function getConfigPath(): string {
   return path.join(getUserDataDir(), 'config.json');
 }

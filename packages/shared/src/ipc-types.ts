@@ -134,6 +134,14 @@ export enum IPCChannel {
   FOLDER_RUN_URL = 'folder:runUrl',
 
   // Local voice service (loopback-only)
+  ASSISTANT_TURN = 'assistant:turn',
+  ASSISTANT_PLAN = 'assistant:plan',
+  ASSISTANT_END = 'assistant:end',
+  ASSISTANT_BUILD = 'assistant:build',
+  CREATIONS_LIST = 'creations:list',
+  CREATIONS_OPEN = 'creations:open',
+  CREATIONS_SHOW = 'creations:show',
+  CREATIONS_REMOVE = 'creations:remove',
   VOICE_HEALTH = 'voice:health',
   VOICE_TRANSCRIBE = 'voice:transcribe',
   VOICE_TRANSCRIPTION_GET = 'voice:transcriptionGet',

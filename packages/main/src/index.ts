@@ -5,6 +5,8 @@ import * as os from 'os';
 import { registerIpcHandlers } from './ipc/index.js';
 import { registerExportHandlers } from './ipc/export-handlers.js';
 import { registerSourceBuildHandlers } from './ipc/source-build-handlers.js';
+import { registerAssistantHandlers } from './ipc/assistant-handlers.js';
+import { isMicrophoneRequestFromApp } from './ipc/security.js';
 import { WindowsBuildService } from './builds/WindowsBuildService.js';
 import { BuildSettingsStore } from './builds/BuildSettingsStore.js';
 import { ArtifactExportService } from './artifacts/ArtifactExportService.js';
@@ -51,8 +53,13 @@ function createWindow(): void {
   });
 
   // Deny-by-default permission prompts (geolocation, notifications, camera…).
-  mainWindow.webContents.session.setPermissionRequestHandler((_wc, permission, callback) => {
-    callback(permission === 'clipboard-sanitized-write');
+  // The one exception is the microphone, for the voice assistant: audio only,
+  // and only for the app's own top-level page (never embedded web views).
+  mainWindow.webContents.session.setPermissionRequestHandler((wc, permission, callback, details) => {
+    callback(
+      permission === 'clipboard-sanitized-write' ||
+      isMicrophoneRequestFromApp(permission, details, wc === mainWindow?.webContents),
+    );
   });
 
   if (isDev) {
@@ -145,6 +152,7 @@ function removeLegacyConfig(oldDir: string): void {
 app.whenReady().then(() => {
   migrateOldDataIfNeeded();
   registerIpcHandlers(getWindow);
+  registerAssistantHandlers(getWindow);
   const exportService = new ArtifactExportService(getExportsDir(), undefined, (job) => {
     const win = getWindow();
     if (win && !win.isDestroyed()) win.webContents.send(IPCChannel.EXPORT_PROGRESS, job);

@@ -10,14 +10,18 @@
 
 - Schemas from any source (LLM, registry, renderer) are **untrusted input**. New ingestion paths must run `SchemaValidator.validate()` + `findDangerousWorkflowIds()` before persisting; execution paths must re-validate.
 - Step ids must satisfy `STEP_ID_PATTERN`; anything derived from a renderer-supplied project id must go through a prefix-checked path helper (`resolveProjectDataPath`, `getProjectDir`, …) — never raw `path.join` with user input.
+- API keys are encrypted at rest by `config/SecretVault.ts`: the OS credential store (safeStorage) on Windows, Linux, and Developer-ID-signed Mac builds; a local AES-256-GCM key file (`secret.key`, 0600) on Mac builds that are unpackaged or not Developer-ID signed, because macOS asks for the login password on every launch for such apps. Do not move signed builds to the local key, and do not add Keychain reads to startup paths. Source-build tokens (`BuildSettingsStore`) stay on safeStorage and fail closed.
 - API keys never cross the IPC boundary in plaintext — add new secret fields to `SECRET_CONFIG_FIELDS` in `config/llm-config.ts` (drives both encryption and masking).
 - LLM providers: Anthropic, OpenAI, OpenRouter (`OpenAIClient.forOpenRouter`). Endpoint URLs are main-owned constants; the only renderer-supplied routing value is the OpenRouter model slug, validated by `OPENROUTER_MODEL_PATTERN`.
 - Security-sensitive IPC (Docker build, execution, cancellation, and file operations) must verify the current window's top-level main frame; guest frames and stale windows are rejected.
 - `EXEC_RUN` and `FILE_COPY` are legacy escape hatches and must remain disabled. Schema execution is the only execution boundary.
 - Every native schema run and every schema run with renderer-selected host paths requires one main-process consent dialog showing the complete resolved command plus separate read/write paths. Re-check the sender after the async dialog and clear active state on cancellation or errors before any copy, mount, or spawn.
 - Renderer event subscriptions always return cleanup functions and effects use them (see `useIPC.ts`).
+- Voice assistant (`packages/main/src/assistant/`, `ipc/assistant-handlers.ts`): the OpenRouter key, system prompt, and conversation history stay in the main process; the renderer sends microphone audio and gets text plus speech back. Renderer requests go through `parseTurnRequest`; model replies go through `parseAssistantReply` (known fields only, bounded strings). A plan never runs anything on the computer: a "tool" plan only pre-fills the existing find-and-install flow, and a "build" plan only writes one web page (below). A spoken "yes" counts only for a plan shown on an earlier turn.
+- Made pages (`packages/main/src/creations/`, "Made for you"): `ASSISTANT_BUILD` takes a session id only — the description comes from the main-owned conversation, and only a "build" plan that conversation already showed can be built. The model's page is untrusted: it goes through `prepareCreationPage` (one complete document, size cap, `CREATION_CSP` placed ahead of all model content — inline code only, no network, no form posts) before `CreationStore` writes it to `<userData>/creations/<uuid>/`. Open, show, and remove take an id checked against `CREATION_ID_PATTERN`; paths are never accepted from the renderer. Do not loosen `CREATION_CSP` or load made pages inside the app window without a sandbox.
+- The permission handler stays deny-by-default. The single exception is `isMicrophoneRequestFromApp`: audio only, the app window's main frame only. Do not widen it to video, screen capture, sub-frames, or embedded web views.
 - Managed tools (`packages/main/src/tools/`): every download is pinned in `ManagedToolRegistry` (exact URL, size, SHA-256) — never resolve "latest", never accept a URL, version, or hash from the renderer. Archives are never unpacked to disk; only the one matching binary is written, to a path built from main-owned constants. A file reaches its final path only after checksum and executable-format checks pass. Python tools are installed only through the pinned `uv` (`PythonToolInstaller`) at an exact package version, with every uv directory under `<userData>/tools/_uv`, managed Python only, and an allowlisted environment; their dependencies are resolved by uv and are not individually pinned. Runs of managed tools still go through the native consent dialog.
-- Adversarial-input regression tests live beside the guards: `SchemaValidator.security.test.ts`, `binding-guard.test.ts`, `HistoryStore.security.test.ts`, `tools/__tests__/ManagedToolStore.security.test.ts`, `tools/__tests__/PythonToolInstaller.test.ts`. Add matching tests for any new guard.
+- Adversarial-input regression tests live beside the guards: `SchemaValidator.security.test.ts`, `binding-guard.test.ts`, `HistoryStore.security.test.ts`, `tools/__tests__/ManagedToolStore.security.test.ts`, `tools/__tests__/PythonToolInstaller.test.ts`, `assistant/__tests__/VoiceAssistant.security.test.ts`, `creations/__tests__/CreationStore.security.test.ts`, `config/__tests__/SecretVault.security.test.ts`. Add matching tests for any new guard.
 
 ## Verify by change
 
@@ -60,8 +64,11 @@ clui/                              # repo root (also Electron app root — "main
 │   │       │   ├── SchemaValidator.ts    # Structure + STEP_ID_PATTERN + findDangerousWorkflowIds()
 │   │       │   ├── prompts/              # generate-schema, fix-command, diagnose-error, …
 │   │       │   └── introspectors/        # HelpParser, ArgparseIntrospector, ClickIntrospector
+│   │       ├── assistant/                # Voice assistant via OpenRouter: one audio-in/audio-out model, plan read from the transcript; STT → chat → TTS as fallback
+│   │       ├── creations/CreationStore.ts # Pages made for the person: prepareCreationPage (CSP lock-down) + <userData>/creations/<uuid>/
 │   │       ├── config/
-│   │       │   ├── ConfigManager.ts      # safeStorage-encrypted secrets ("encryptedSecrets"), atomic 0600 writes
+│   │       │   ├── ConfigManager.ts      # Encrypted secrets bundle ("encryptedSecrets"), atomic 0600 writes, backend migration
+│   │       │   ├── SecretVault.ts        # Keychain vs local-key encryption; shouldUseKeychain (Developer ID check)
 │   │       │   └── llm-config.ts         # SECRET_CONFIG_FIELDS, maskConfigSecrets, sanitizeConfigUpdate (provider + OpenRouter model slug)
 │   │       ├── docker/
 │   │       │   ├── DockerManager.ts      # dockerode wrapper; NetworkMode none, Memory/CPU/PidsLimit caps
@@ -109,6 +116,7 @@ clui/                              # repo root (also Electron app root — "main
 │   │   │   │   ├── DynamicGUI/    # Schema-driven classic UI (WorkflowPanel, StepRenderer, inputs/)
 │   │   │   │   ├── ProjectBrowser/, SchemaReview/, AnalysisProgress/, Settings/, Onboarding/, Setup/
 │   │   │   │   └── common/        # Shared small components
+│   │   │   ├── voice/             # UtteranceDetector (pause detection) + useVoiceConversation (mic, playback, interruption)
 │   │   │   └── hooks/useIPC.ts    # Log/complete event subscription hooks (return cleanups)
 │   │   └── index.html
 │   └── shared/                    # Shared types + pure logic (no runtime deps, renderer-safe)
@@ -192,7 +200,7 @@ Security model — these invariants were established in a full security review a
 - **Execution IPC:** The main process accepts only top-level main-frame requests for security-sensitive channels. Legacy low-level `EXEC_RUN` and unmanaged `FILE_COPY` are disabled. Schema execution requires explicit consent for native execution or any renderer-selected host path, with the sender revalidated after the dialog and before executor work.
 - **Untrusted schemas:** Anything that becomes a command — LLM output, registry templates, renderer-supplied workflows — is treated as hostile input. `SchemaValidator.validate()` enforces structure and step-id charset (`STEP_ID_PATTERN`: `[A-Za-z0-9_-]{1,64}`); `findDangerousWorkflowIds()` blocks persistence of dangerous shell constructs; `EXEC_SCHEMA_RUN` re-validates at the execution boundary and requires an explicit native-dialog confirmation before running risky workflows.
 - **Path safety:** Every path derived from a renderer-supplied id goes through prefix-checked helpers (`resolveProjectDataPath`, `ProjectManager.getProjectDir`, `HistoryStore.historyPath`, `InstallStateStore.pathFor`, `ProjectCloner.assertInsideProjectsDir`). Step ids reaching executors are re-checked by `executor/binding-guard.ts`. Docker build paths from the renderer are confined by `resolveBuildPath`.
-- **Secrets:** API keys are encrypted at rest with safeStorage (`encryptedSecrets` bundle) and **never returned over IPC** — `CONFIG_GET` masks them; the renderer only sees previews/booleans.
+- **Secrets:** API keys are encrypted at rest (`encryptedSecrets` bundle; safeStorage, or a local key file on Mac builds without a Developer ID signature — see `SecretVault`) and **never returned over IPC** — `CONFIG_GET` masks them; the renderer only sees previews/booleans.
 - **Shell execution:** argv-first everywhere; shell-mode values are POSIX-escaped via `shellEscape`; host paths substituted into pre-escaped scripts are quote-escaped inside `NativeExecutor.rewriteExecution`.
 - **Web apps:** npm lifecycle scripts run only after an explicit consent dialog listing them; embedded web views load loopback http(s) URLs only.
 - **Installs:** install/update/remove serialize per project (`withProjectLock`); native installs support cancel + timeout; non-interactive `sudo apt-get` was deliberately removed.
@@ -220,7 +228,7 @@ The UI schema (see `shared/ui-schema.ts`) is the central contract. The analyzer 
 ## Environment
 
 - **App data:** stored in `~/Library/Application Support/CLUI/` (macOS) via `app.getPath('userData')`
-  - Config: `config.json` (API keys stored encrypted as `encryptedSecrets` via safeStorage; file is 0600)
+  - Config: `config.json` (API keys stored encrypted as `encryptedSecrets`; file is 0600). `secret.key` holds the local encryption key on unsigned Mac builds
   - Project schemas/metadata: `projects/{key}/`
   - First launch migrates old `~/.gui-bridge/` data automatically and deletes the legacy plaintext config
 - **Anthropic API key:** entered via the in-app setup screen (saved to userData config)

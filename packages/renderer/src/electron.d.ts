@@ -3,6 +3,8 @@
 
 import type {
   ArtifactExportAPI,
+  AssistantAPI,
+  CreationsAPI,
   SourceBuildAPI,
   DockerBuildRequest,
   DockerBuildResponse,
@@ -101,6 +103,8 @@ declare global {
     electronAPI: {
       sourceBuilds: SourceBuildAPI;
       exports: ArtifactExportAPI;
+      assistant: AssistantAPI;
+      creations: CreationsAPI;
       app: {
         getDesktopPath: () => Promise<string>;
         notify: (req: AppNotifyRequest) => Promise<void>;

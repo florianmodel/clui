@@ -16,6 +16,8 @@ import { TranscriptionScreen } from './screens/TranscriptionScreen.js';
 import { CompatibilityScreen } from './screens/CompatibilityScreen.js';
 import { WebAppScreen } from './screens/WebAppScreen.js';
 import { ExportScreen } from './screens/ExportScreen.js';
+import { AssistantScreen } from './screens/AssistantScreen.js';
+import { CreationsScreen } from './screens/CreationsScreen.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -33,6 +35,8 @@ interface OpenProjectOptions {
 }
 
 type Screen =
+  | { type: 'assistant' }
+  | { type: 'creations' }
   | { type: 'welcome' }
   | { type: 'discovery'; intent: string }
   | { type: 'finderHome' }
@@ -82,7 +86,7 @@ function buildFileLaunchOptions(schema: UISchema, filePath: string): Pick<Extrac
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
-  const [screen, setScreen] = useState<Screen>({ type: 'welcome' });
+  const [screen, setScreen] = useState<Screen>({ type: 'assistant' });
   const [setupNeeds, setSetupNeeds] = useState<SetupNeeds>(null);
   const [installedProjects, setInstalledProjects] = useState<ProjectMeta[]>([]);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -253,9 +257,11 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
           isVoiceActive={screen.type === 'voice'}
           onSelectProject={openProject}
           onUninstall={handleUninstall}
-          onNewTool={() => setScreen({ type: 'welcome' })}
+          onNewTool={() => setScreen({ type: 'assistant' })}
           onOpenFinder={() => setScreen({ type: 'finderHome' })}
           onOpenVoice={() => setScreen({ type: 'voice' })}
+          isCreationsActive={screen.type === 'creations'}
+          onOpenCreations={() => setScreen({ type: 'creations' })}
           isExportActive={screen.type === 'export'}
           onOpenExport={() => setScreen({ type: 'export' })}
           onOpenSettings={() => setShowSettings(true)}
@@ -263,6 +269,19 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
 
         {/* Main content */}
         <div style={styles.main}>
+          {screen.type === 'assistant' && (
+            <AssistantScreen
+              onFindTool={(intent) => setScreen({ type: 'discovery', intent })}
+              onTypeInstead={() => setScreen({ type: 'welcome' })}
+              onOpenSettings={() => setShowSettings(true)}
+              onOpenCreations={() => setScreen({ type: 'creations' })}
+            />
+          )}
+
+          {screen.type === 'creations' && (
+            <CreationsScreen onAskForSomething={() => setScreen({ type: 'assistant' })} />
+          )}
+
           {screen.type === 'welcome' && (
             <WelcomeScreen
               installedProjects={installedProjects}

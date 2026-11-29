@@ -7,3 +7,4 @@ export * from './tool-recommendations.js';
 export * from './discovery-input.js';
 export * from './artifact-export.js';
 export * from './source-build.js';
+export * from './assistant.js';

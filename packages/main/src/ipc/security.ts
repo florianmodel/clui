@@ -8,6 +8,22 @@ export function assertMainFrameSender(event: IpcMainInvokeEvent, win: BrowserWin
   }
 }
 
+/**
+ * The only device permission CLUI grants: microphone audio for the voice
+ * assistant, requested by the app window's own top-level page. Camera,
+ * screen capture, combined audio+video, sub-frames and embedded web views
+ * are all refused.
+ */
+export function isMicrophoneRequestFromApp(
+  permission: string,
+  details: { mediaTypes?: readonly string[]; isMainFrame?: boolean } | undefined,
+  isAppWindow: boolean,
+): boolean {
+  if (!isAppWindow || permission !== 'media' || details?.isMainFrame !== true) return false;
+  const types = details.mediaTypes ?? [];
+  return types.length === 1 && types[0] === 'audio';
+}
+
 /** Legacy low-level execution accepts arbitrary commands and host mounts. */
 export function rejectLegacyLowLevelExecution(): never {
   throw new Error('Low-level Docker execution is unavailable; run a validated workflow instead.');
