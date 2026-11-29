@@ -2,7 +2,7 @@ import { OPENROUTER_MODEL_PATTERN } from '@gui-bridge/shared';
 import type { CapabilityDump, UISchema } from '@gui-bridge/shared';
 import { buildSchemaGenerationPrompt, buildRefinementPrompt } from './prompts/generate-schema.js';
 import { SchemaValidator } from './SchemaValidator.js';
-import type { ILLMClient } from './LLMClient.js';
+import type { GenerateOptions, ILLMClient } from './LLMClient.js';
 import { MODELS, TOKEN_LIMITS } from './models.js';
 
 const OPENAI_API_URL = 'https://api.openai.com/v1/chat/completions';
@@ -53,8 +53,8 @@ export class OpenAIClient implements ILLMClient {
     });
   }
 
-  async generateUISchema(dump: CapabilityDump, dockerImage: string): Promise<{ schema: UISchema; warnings: string[] }> {
-    const text = await this.complete(buildSchemaGenerationPrompt(dump, dockerImage));
+  async generateUISchema(dump: CapabilityDump, dockerImage: string, options?: GenerateOptions): Promise<{ schema: UISchema; warnings: string[] }> {
+    const text = await this.complete(buildSchemaGenerationPrompt(dump, dockerImage, options));
     const { schema, warnings } = this.validator.parseWithWarnings(text);
     schema.dockerImage = dockerImage;
     return { schema, warnings };

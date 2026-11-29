@@ -25,11 +25,14 @@ export class WorkflowVerifier {
     let runnableWorkflowCount = 0;
     for (const workflow of schema.workflows) {
       const execution = describeExecution(workflow);
-      const placeholders = Array.from(execution.matchAll(/\{(\w+)\}/g), (match) => match[1]);
+      const placeholders = Array.from(execution.matchAll(/\{(\w+)(?:\.stem)?\}/g), (match) => match[1]);
       const stepIds = new Set(workflow.steps.map((step) => step.id));
       const unknown = placeholders.filter((id) => !stepIds.has(id));
+      // A multi-file or folder input may be used as its mounted folder
+      // (/input/<step>/…) instead of through a placeholder.
+      const usesMount = (stepId: string) => execution.includes(`/input/${stepId}/`) || execution.includes(`/input/${stepId} `) || execution.endsWith(`/input/${stepId}`);
       const missingRequired = workflow.steps
-        .filter((step) => step.required && !placeholders.includes(step.id) && !['checkbox', 'toggle'].includes(step.type))
+        .filter((step) => step.required && !placeholders.includes(step.id) && !usesMount(step.id) && !['checkbox', 'toggle'].includes(step.type))
         .map((step) => step.id);
       const risky = !!workflow.execute.shellScript && RISKY_SHELL.test(workflow.execute.shellScript);
       const passed = !!execution && unknown.length === 0 && missingRequired.length === 0 && !risky;

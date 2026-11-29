@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Removed Transcribe, Windows export and GitHub source builds to keep CLUI focused on local file jobs.
+
 ### No more repeated password prompts
 
 - On Mac builds that are not signed with an Apple Developer ID (development runs and today's packaged builds), macOS asked for the login password on every launch, because it cannot remember Keychain access for such apps. API keys are now encrypted with a key file in CLUI's own data folder on those builds, so there is no prompt. The existing keys are moved over the first time the app starts, which asks for the password one last time.
@@ -39,7 +41,7 @@
 
 - Added a Windows export screen, accessible without an AI key or Docker setup. Supported upstream releases currently include yt-dlp's `.exe` and ripgrep's portable ZIP.
 - Added bounded downloads, upstream SHA-256 comparison, static Windows x64 checks, ZIP path/size checks, persisted job history, cancellation, and native-dialog saves with provenance manifests. Exported binaries are never executed locally.
-- Added a user-owned GitHub Actions source-build pilot for pinned yt-dlp and fzf commits. It includes a fixed workflow, encrypted token settings, native dispatch confirmation, status/cancellation, and restart reconciliation. Final artifacts are published only after the workflow's Windows fixture job. Recipe revision 2 passed live Windows builds and fixtures for both documented source commits; see `docs/windows-builds.md`.
+- Added a user-owned GitHub Actions source-build pilot for pinned yt-dlp and fzf commits. It includes a fixed workflow, encrypted token settings, native dispatch confirmation, status/cancellation, and restart reconciliation. Final artifacts are published only after the workflow's Windows fixture job. Recipe revision 2 passed live Windows builds and fixtures for both documented source commits.
 - Added main-process security/lifecycle regression tests and a renderer test suite for export responses and source-build polling.
 
 ### Security hardening

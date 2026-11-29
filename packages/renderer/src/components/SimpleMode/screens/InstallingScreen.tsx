@@ -1,30 +1,34 @@
 import { useState, useEffect, useRef } from 'react';
 import type { InstallProgressEvent, SearchResult } from '@gui-bridge/shared';
+import { Button, Disclosure, Icon, LogBox, Notice, Progress } from '../../ui/index.js';
+import { isCancelMessage, isMissingKeyError } from './flowUtils.js';
+import './ProjectFlow.css';
 
-const STAGE_LABELS: Record<string, string> = {
-  cloning:    'Downloading tool…',
-  detecting:  'Checking compatibility…',
-  registry:   'Checking community templates…',
-  installing: 'Installing on your Mac…',
-  building:   'Setting up environment…',
-  analyzing:  'Learning the tool…',
-  generating: 'Creating your interface…',
-  verifying:   'Verifying workflows…',
-  complete:   'All set!',
-  error:      'Setup failed',
+/** Four steps the user sees; each real install stage belongs to one of them. */
+const STEPS = ['Download', 'Check it works', 'Prepare your screen', 'Ready'] as const;
+
+const STAGE_STEP: Record<string, number> = {
+  cloning: 0, detecting: 0, registry: 0, installing: 0,
+  building: 1, analyzing: 1,
+  generating: 2, verifying: 2,
+  complete: 3,
+};
+
+const STAGE_SENTENCE: Record<string, string> = {
+  cloning: 'Downloading it to this Mac.',
+  detecting: 'Looking at what it needs.',
+  registry: 'Looking at what it needs.',
+  installing: 'Getting it ready to use.',
+  building: 'Checking that it works on this Mac.',
+  analyzing: 'Learning what it can do.',
+  generating: 'Building a simple screen for it.',
+  verifying: 'Making sure the screen works.',
+  complete: 'Ready to use.',
 };
 
 const STAGE_PROGRESS: Record<string, number> = {
-  cloning:    10,
-  detecting:  20,
-  registry:   28,
-  installing: 45,
-  building:   55,
-  analyzing:  75,
-  generating: 90,
-  verifying:   96,
-  complete:   100,
-  error:      0,
+  cloning: 10, detecting: 20, registry: 28, installing: 45, building: 55,
+  analyzing: 75, generating: 90, verifying: 96, complete: 100,
 };
 
 interface Props {
@@ -32,46 +36,64 @@ interface Props {
   repo: string;
   projectName: string;
   searchResult?: SearchResult;
+  /** What the person asked for; helps the setup build the right job. */
+  intent?: string;
   onComplete: (projectId: string) => void;
   onBack: () => void;
+  onNeedKey: () => void;
 }
 
-export function InstallingScreen({ owner, repo, projectName, searchResult, onComplete, onBack }: Props) {
+function formatElapsed(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return m > 0 ? `${m}:${String(s).padStart(2, '0')}` : `${s}s`;
+}
+
+export function InstallingScreen({ owner, repo, projectName, searchResult, intent, onComplete, onBack, onNeedKey }: Props) {
   const projectId = `${owner}--${repo}`;
   const [stage, setStage] = useState<string>('cloning');
   const [message, setMessage] = useState('Starting…');
-  const [isError, setIsError] = useState(false);
-  const [errorMessage, setErrorMessage] = useState('');
+  const [failure, setFailure] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [showDebug, setShowDebug] = useState(false);
-  const [debugLines, setDebugLines] = useState<string[]>([]);
+  const [logLines, setLogLines] = useState<string[]>([]);
   const [isCanceling, setIsCanceling] = useState(false);
-  const [modelDownloadActive, setModelDownloadActive] = useState(false);
-  const [modelDownloadPercent, setModelDownloadPercent] = useState<number | null>(null);
-  const debugRef = useRef<HTMLPreElement>(null);
-
-  const progress = modelDownloadActive && modelDownloadPercent !== null
-    ? 45 + Math.round(modelDownloadPercent * 0.4)
-    : (STAGE_PROGRESS[stage] ?? 50);
-  const label = modelDownloadActive ? 'Downloading application models…' : (STAGE_LABELS[stage] ?? message);
+  const [cancelFailed, setCancelFailed] = useState(false);
+  const [modelPercent, setModelPercent] = useState<number | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const onNeedKeyRef = useRef(onNeedKey);
+  onNeedKeyRef.current = onNeedKey;
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
 
   useEffect(() => {
-    setIsError(false);
-    setErrorMessage('');
+    setFailure(null);
     setIsCanceling(false);
-    setModelDownloadActive(false);
-    setModelDownloadPercent(null);
-    setDebugLines([`[${new Date().toLocaleTimeString()}] Starting installation for ${owner}/${repo}`]);
+    setCancelFailed(false);
+    setModelPercent(null);
+    setStage('cloning');
+    setElapsed(0);
+    setLogLines([`[${new Date().toLocaleTimeString()}] Starting setup for ${owner}/${repo}`]);
     let completeTimer: ReturnType<typeof setTimeout> | undefined;
-    // Fresh install or schema generation for an already-installed project with no UI yet
+    let finished = false;
+    const startedAt = Date.now();
+    const ticker = setInterval(() => setElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+
+    function fail(text: string) {
+      if (finished) return;
+      if (isCancelMessage(text)) { finished = true; onBackRef.current(); return; }
+      setFailure(text);
+      if (isMissingKeyError(text)) onNeedKeyRef.current();
+    }
+
+    // Fresh install, or UI generation for an already-installed project with no screen yet.
     void window.electronAPI.projects.get({ projectId }).then((existing) => {
       if (existing.ok && existing.meta?.status === 'no-schema') {
         return window.electronAPI.projects.generateUi({ projectId });
       }
-
       return window.electronAPI.projects.install({
         owner,
         repo,
+        intent,
         searchResult: searchResult ?? {
           owner, repo,
           fullName: `${owner}/${repo}`,
@@ -81,226 +103,120 @@ export function InstallingScreen({ owner, repo, projectName, searchResult, onCom
           htmlUrl: `https://github.com/${owner}/${repo}`,
         },
       });
-    });
+    }).then((res) => {
+      const r = res as { ok?: boolean; error?: string } | undefined;
+      if (r && r.ok === false && r.error) fail(r.error);
+    }).catch((err) => fail(err instanceof Error ? err.message : 'Setup failed'));
 
-    // Subscribe to progress events
     const cleanup = window.electronAPI.on.installProgress((event: InstallProgressEvent) => {
       if (event.projectId !== projectId) return;
-      setStage(event.stage);
       setMessage(event.message);
-      if (event.stage === 'installing' && /model|public\/models/i.test(event.message)) {
-        setModelDownloadActive(true);
-      }
-      const percentMatch = event.message.match(/Progress:\s*(\d+)%/i);
-      if (percentMatch) setModelDownloadPercent(Number(percentMatch[1]));
-      if (event.stage !== 'installing') setModelDownloadActive(false);
-      setDebugLines((lines) => [...lines, `[${new Date().toLocaleTimeString()}] [${event.stage}] ${event.message}`].slice(-500));
+      setLogLines((lines) => [...lines, `[${new Date().toLocaleTimeString()}] [${event.stage}] ${event.message}`].slice(-500));
+      const percent = event.message.match(/Progress:\s*(\d+)%/i);
+      if (percent) setModelPercent(Number(percent[1]));
 
       if (event.stage === 'complete') {
-        // Brief pause so user sees "All set!" before navigating
+        finished = true;
+        setStage('complete');
+        clearInterval(ticker);
         completeTimer = setTimeout(() => onComplete(projectId), 800);
       } else if (event.stage === 'error') {
-        setIsError(true);
-        setErrorMessage(event.message);
+        clearInterval(ticker);
+        fail(event.message);
+      } else {
+        setStage(event.stage);
       }
     });
 
     return () => {
+      finished = true;
       cleanup();
-      // Pressing Back during the pause must not force navigation afterwards.
+      clearInterval(ticker);
       if (completeTimer) clearTimeout(completeTimer);
     };
   }, [attempt]);
 
-  useEffect(() => {
-    if (showDebug && debugRef.current) debugRef.current.scrollTop = debugRef.current.scrollHeight;
-  }, [debugLines, showDebug]);
-
   async function cancelInstallation() {
     setIsCanceling(true);
-    const result = await window.electronAPI.projects.cancelInstall({ projectId });
-    if (!result.ok || !result.canceled) {
+    setCancelFailed(false);
+    try {
+      const result = await window.electronAPI.projects.cancelInstall({ projectId });
+      if (!result.ok || !result.canceled) {
+        setIsCanceling(false);
+        setCancelFailed(true);
+      }
+    } catch {
       setIsCanceling(false);
-      setDebugLines((lines) => [...lines, `[${new Date().toLocaleTimeString()}] Cancel is not available during the current stage.`]);
+      setCancelFailed(true);
     }
   }
 
-  function copyDebugLog() {
-    void window.electronAPI.clipboard.write(debugLines.join('\n'));
-  }
+  const currentStep = STAGE_STEP[stage] ?? 0;
+  const isComplete = stage === 'complete';
+  const progress = modelPercent !== null && stage === 'installing'
+    ? 28 + Math.round(modelPercent * 0.17)
+    : (STAGE_PROGRESS[stage] ?? 10);
 
   return (
-    <div style={styles.root}>
-      <div style={styles.content}>
-        {/* Tool name */}
-        <div style={styles.toolName}>{projectName}</div>
+    <div className="ui-page ui-page--narrow">
+      {failure !== null ? (
+        <>
+          <h1 className="ui-h1">Couldn&rsquo;t set up {projectName}</h1>
+          <Notice tone="danger">
+            {isMissingKeyError(failure)
+              ? 'CLUI needs to connect to AI to finish this. Connect it, then try again.'
+              : "Setup didn\u2019t finish. Try again, or go back and pick a different tool."}
+          </Notice>
+          <div className="ui-row">
+            <Button variant="primary" onClick={() => setAttempt((v) => v + 1)}>Try again</Button>
+            <Button variant="secondary" onClick={onBack}>Back</Button>
+          </div>
+        </>
+      ) : (
+        <>
+          <h1 className="ui-h1">{isComplete ? 'Ready' : `Setting up ${projectName}`}</h1>
+          <p className="ui-lead" role="status">{STAGE_SENTENCE[stage] ?? 'Working on it.'}</p>
+          <Progress value={progress} label="Setup progress" />
 
-        {isError ? (
-          <>
-            <div style={styles.errorIcon}>⚠️</div>
-            <div style={styles.errorTitle}>Setup failed</div>
-            <div style={styles.errorDesc}>{errorMessage}</div>
-            <button type="button" style={styles.primaryBtn} onClick={() => setAttempt((value) => value + 1)}>
-              Retry setup
-            </button>
-            <button type="button" style={styles.backBtn} onClick={onBack}>
-              ← Go back
-            </button>
-          </>
-        ) : (
-          <>
-            {/* Stage label */}
-            <div style={styles.stageLabel}>
-              {stage === 'complete' ? '✓ ' : ''}{label}
-            </div>
+          <ol className="pf-steps">
+            {STEPS.map((label, i) => {
+              const done = isComplete || i < currentStep;
+              const active = !done && i === currentStep;
+              return (
+                <li key={label} className={`pf-step ${done ? 'pf-step--done' : ''} ${active ? 'pf-step--active' : ''}`} aria-current={active ? 'step' : undefined}>
+                  <span className="pf-step__mark">{done && <Icon name="check" size={12} />}</span>
+                  <span>{label}</span>
+                  <span className="ui-sr-only">{done ? ' (done)' : active ? ' (in progress)' : ''}</span>
+                </li>
+              );
+            })}
+          </ol>
 
-            {/* Progress bar */}
-            <div style={styles.progressTrack}>
-              <div style={{ ...styles.progressFill, width: `${progress}%` }} />
-            </div>
-
-            {/* Detail message — raw progress line */}
-            <div style={styles.detailMsg}>{message}</div>
-            {modelDownloadActive && (
-              <div style={styles.longRunningNote}>Model downloads can take several minutes. Progress continues as long as data is arriving.</div>
-            )}
-
-            {/* Steps */}
-            <div style={styles.steps}>
-              {Object.entries(STAGE_LABELS)
-                .filter(([s]) => s !== 'error')
-                .map(([s, lbl]) => {
-                  const p = STAGE_PROGRESS[s] ?? 0;
-                  const done = progress > p;
-                  const active = s === stage;
-                  return (
-                    <div key={s} style={{
-                      ...styles.step,
-                      color: active ? 'var(--text)' : done ? 'var(--text-muted)' : 'var(--text-muted)',
-                      opacity: done ? 0.5 : 1,
-                    }}>
-                      <span style={{
-                        ...styles.stepDot,
-                        background: active ? 'var(--accent)' : done ? 'var(--green)' : 'var(--border)',
-                      }} />
-                      <span style={{ fontWeight: active ? 600 : 400 }}>{lbl}</span>
-                      {active && stage !== 'complete' && (
-                        <span style={styles.spinner} />
-                      )}
-                      {done && <span style={styles.checkmark}>✓</span>}
-                    </div>
-                  );
-                })}
-            </div>
-            <button type="button" style={styles.cancelBtn} onClick={() => void cancelInstallation()} disabled={isCanceling}>
-              {isCanceling ? 'Canceling…' : 'Cancel setup'}
-            </button>
-          </>
-        )}
-
-        <div style={styles.debugSection}>
-          <button type="button" style={styles.debugToggle} onClick={() => setShowDebug((visible) => !visible)}>
-            {showDebug ? 'Hide debug details' : 'Show debug details'}
-          </button>
-          {showDebug && (
-            <div style={styles.debugPanel}>
-              <div style={styles.debugHeader}>
-                <span>Live installation log</span>
-                <button type="button" style={styles.copyBtn} onClick={copyDebugLog}>Copy</button>
-              </div>
-              <pre ref={debugRef} style={styles.debugLog}>{debugLines.join('\n')}</pre>
+          {!isComplete && (
+            <div className="ui-row">
+              <span className="ui-muted ui-small">Elapsed {formatElapsed(elapsed)}</span>
+              <span style={{ flex: 1 }} />
+              <Button variant="secondary" size="sm" onClick={() => void cancelInstallation()} loading={isCanceling}>
+                Cancel
+              </Button>
             </div>
           )}
+          {cancelFailed && <Notice>This can&rsquo;t be cancelled right now. It will be possible again in a moment.</Notice>}
+          {modelPercent !== null && stage === 'installing' && (
+            <p className="ui-muted ui-small">Large downloads can take several minutes. Setup continues as long as data is arriving.</p>
+          )}
+        </>
+      )}
+
+      <Disclosure label="Details">
+        <div className="ui-stack">
+          <div className="ui-row" style={{ justifyContent: 'space-between' }}>
+            <span className="ui-small ui-muted">{failure ?? message}</span>
+            <Button variant="ghost" size="sm" icon="copy" onClick={() => void window.electronAPI.clipboard.write(logLines.join('\n'))}>Copy</Button>
+          </div>
+          <LogBox lines={logLines} />
         </div>
-      </div>
+      </Disclosure>
     </div>
   );
 }
-
-const styles: Record<string, React.CSSProperties> = {
-  root: {
-    flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
-    padding: '40px 24px',
-  },
-  content: {
-    width: '100%', maxWidth: 480,
-    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 20,
-  },
-  toolName: {
-    fontSize: 22, fontWeight: 800, color: 'var(--text)',
-    letterSpacing: '-0.02em',
-  },
-  stageLabel: {
-    fontSize: 16, fontWeight: 600, color: 'var(--accent)',
-    minHeight: 24,
-  },
-  progressTrack: {
-    width: '100%', height: 6, borderRadius: 4,
-    background: 'var(--surface-2)', overflow: 'hidden',
-  },
-  progressFill: {
-    height: '100%', background: 'var(--accent)', borderRadius: 4,
-    transition: 'width 0.6s ease',
-  },
-  detailMsg: {
-    fontSize: 11, color: 'var(--text-muted)',
-    textAlign: 'center' as const, minHeight: 16, fontFamily: 'monospace',
-    maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const,
-  },
-  longRunningNote: { marginTop: -10, fontSize: 11, color: 'var(--text-muted)', textAlign: 'center', lineHeight: 1.4 },
-  steps: {
-    width: '100%', display: 'flex', flexDirection: 'column', gap: 10,
-    marginTop: 8,
-    padding: '20px 24px', background: 'var(--surface)', borderRadius: 14,
-    border: '1px solid var(--border)',
-  },
-  step: {
-    display: 'flex', alignItems: 'center', gap: 10,
-    fontSize: 13, transition: 'color 0.2s',
-  },
-  stepDot: {
-    width: 8, height: 8, borderRadius: '50%', flexShrink: 0,
-    transition: 'background 0.3s',
-  },
-  spinner: {
-    display: 'inline-block',
-    width: 12, height: 12, borderRadius: '50%',
-    border: '2px solid var(--border)',
-    borderTopColor: 'var(--accent)',
-    animation: 'spin 0.7s linear infinite',
-    marginLeft: 'auto', flexShrink: 0,
-  },
-  checkmark: {
-    marginLeft: 'auto', color: 'var(--green)', fontSize: 12, flexShrink: 0,
-  },
-  errorIcon: { fontSize: 48, marginTop: 8 },
-  errorTitle: { fontSize: 20, fontWeight: 700, color: 'var(--text)' },
-  errorDesc: {
-    fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.6,
-    textAlign: 'center' as const, maxWidth: 360,
-  },
-  backBtn: {
-    marginTop: 8, padding: '10px 20px', borderRadius: 10,
-    border: '1px solid var(--border)', background: 'transparent',
-    color: 'var(--text)', fontSize: 13, fontWeight: 600, cursor: 'pointer',
-    fontFamily: 'inherit',
-  },
-  primaryBtn: {
-    padding: '10px 20px', borderRadius: 10, border: 'none', background: 'var(--accent)',
-    color: 'var(--bg)', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
-  },
-  cancelBtn: {
-    padding: '8px 14px', borderRadius: 8, border: '1px solid var(--border)',
-    background: 'transparent', color: 'var(--text-muted)', fontSize: 12,
-    cursor: 'pointer', fontFamily: 'inherit',
-  },
-  debugSection: { width: '100%', display: 'flex', flexDirection: 'column', gap: 8 },
-  debugToggle: {
-    alignSelf: 'center', border: 'none', background: 'transparent', color: 'var(--text-muted)',
-    fontSize: 12, cursor: 'pointer', textDecoration: 'underline', fontFamily: 'inherit',
-  },
-  debugPanel: { border: '1px solid var(--border)', borderRadius: 10, overflow: 'hidden', background: '#090a0b' },
-  debugHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '7px 10px', borderBottom: '1px solid var(--border)', color: '#aeb4bd', fontSize: 11 },
-  copyBtn: { border: 'none', background: 'transparent', color: '#aeb4bd', fontSize: 11, cursor: 'pointer' },
-  debugLog: { margin: 0, padding: 10, height: 180, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: '#c9d1d9', fontSize: 10, lineHeight: 1.5, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', textAlign: 'left' },
-};

@@ -16,21 +16,6 @@ import type {
 } from './finder-types.js';
 
 export enum IPCChannel {
-  SOURCE_BUILD_SETTINGS = 'source-build:settings',
-  SOURCE_BUILD_CONFIGURE = 'source-build:configure',
-  SOURCE_BUILD_START = 'source-build:start',
-  SOURCE_BUILD_LIST = 'source-build:list',
-  SOURCE_BUILD_REFRESH = 'source-build:refresh',
-  SOURCE_BUILD_CANCEL = 'source-build:cancel',
-  SOURCE_BUILD_OPEN_RUN = 'source-build:open-run',
-  SOURCE_BUILD_SAVE_WORKFLOW = 'source-build:save-workflow',
-  EXPORT_INSPECT = 'export:inspect',
-  EXPORT_START = 'export:start',
-  EXPORT_GET = 'export:get',
-  EXPORT_LIST = 'export:list',
-  EXPORT_CANCEL = 'export:cancel',
-  EXPORT_SAVE = 'export:save',
-  EXPORT_PROGRESS = 'export:progress',
   // Docker — request/response via ipcMain.handle
   DOCKER_HEALTH = 'docker:health',
   DOCKER_BUILD = 'docker:build',
@@ -38,6 +23,7 @@ export enum IPCChannel {
   // Execution — request/response to start; push for streaming
   EXEC_RUN = 'exec:run',
   EXEC_SCHEMA_RUN = 'exec:schema-run',  // high-level: workflow + inputs
+  EXEC_PREVIEW = 'exec:preview',        // what a run would do (command, reads, writes)
   EXEC_CANCEL = 'exec:cancel',     // renderer → main (stop running container)
   EXEC_LOG = 'exec:log',           // main → renderer (streaming)
   EXEC_COMPLETE = 'exec:complete', // main → renderer (final result)
@@ -64,6 +50,11 @@ export enum IPCChannel {
 
   // Schema save (persist fixed schema to cache)
   SCHEMA_SAVE = 'schema:save',
+  // Persist one fixed job's command into the project's saved setup
+  SCHEMA_SAVE_FIXED_JOB = 'schema:saveFixedJob',
+
+  // Tool health (push: main → renderer) while CLUI repairs a broken tool before a run
+  TOOL_REPAIR_PROGRESS = 'tool:repairProgress',
 
   // GitHub search
   GITHUB_SEARCH = 'github:search',
@@ -142,11 +133,12 @@ export enum IPCChannel {
   CREATIONS_OPEN = 'creations:open',
   CREATIONS_SHOW = 'creations:show',
   CREATIONS_REMOVE = 'creations:remove',
-  VOICE_HEALTH = 'voice:health',
-  VOICE_TRANSCRIBE = 'voice:transcribe',
-  VOICE_TRANSCRIPTION_GET = 'voice:transcriptionGet',
-  VOICE_TRANSCRIPTION_CANCEL = 'voice:transcriptionCancel',
-  VOICE_TRANSCRIPTION_EXPORT = 'voice:transcriptionExport',
+  CREATIONS_RENAME = 'creations:rename',
+
+  // Sign in with OpenRouter (OAuth PKCE; the key never crosses IPC)
+  OPENROUTER_SIGN_IN_START = 'openrouter:signInStart',
+  OPENROUTER_SIGN_IN_CANCEL = 'openrouter:signInCancel',
+  OPENROUTER_SIGN_IN_STATUS = 'openrouter:signInStatus',
 }
 
 // Re-export for convenience in handlers
@@ -197,6 +189,8 @@ export interface ExecRunResponse {
   runId?: string;
   containerId?: string;
   error?: string;
+  /** True when the person declined the consent dialog (not an error). */
+  canceled?: boolean;
 }
 
 export interface ExecLogEvent {
@@ -254,6 +248,19 @@ export interface AnalyzerRunResponse {
 export interface SchemaLoadResponse {
   ok: boolean;
   schema?: UISchema;
+  error?: string;
+}
+
+export interface ExecPreviewResponse {
+  ok: boolean;
+  /** Plain sentence: what CLUI will read and where it saves. */
+  summary?: string;
+  /** The exact command the run will start. */
+  command?: string;
+  reads?: string[];
+  writes?: string[];
+  /** True for powerful shell commands, which still ask in a separate confirmation. */
+  needsConfirm?: boolean;
   error?: string;
 }
 
@@ -340,70 +347,6 @@ export interface ConfigSetRequest {
   uiMode?: 'simple' | 'classic';
 }
 
-// ── Local voice service ──────────────────────────────────────────────────
-
-export type TranscriptionProvider = 'fast' | 'vibevoice-asr';
-export type TranscriptionStatus = 'queued' | 'processing' | 'completed' | 'failed' | 'cancelled';
-export type TranscriptExportFormat = 'txt' | 'srt' | 'vtt' | 'json';
-
-export interface TranscriptSegment {
-  start: number;
-  end: number;
-  text: string;
-  speaker?: string;
-}
-
-export interface VoiceHealthResponse {
-  ok: boolean;
-  serviceUrl: string;
-  error?: string;
-}
-
-export interface VoiceTranscribeRequest {
-  filePath: string;
-  provider?: TranscriptionProvider;
-  language?: string;
-  diarize?: boolean;
-  hotwords?: string[];
-}
-
-export interface VoiceTranscribeResponse {
-  ok: boolean;
-  jobId?: string;
-  error?: string;
-}
-
-export interface VoiceTranscriptionGetRequest { jobId: string }
-
-export interface VoiceTranscriptionJob {
-  jobId: string;
-  status: TranscriptionStatus;
-  progress?: number;
-  segments?: TranscriptSegment[];
-  text?: string;
-  error?: string;
-}
-
-export interface VoiceTranscriptionGetResponse {
-  ok: boolean;
-  job?: VoiceTranscriptionJob;
-  error?: string;
-}
-
-export interface VoiceTranscriptionCancelRequest { jobId: string }
-
-export interface VoiceTranscriptionExportRequest {
-  job: VoiceTranscriptionJob;
-  format: TranscriptExportFormat;
-}
-
-export interface VoiceTranscriptionExportResponse {
-  ok: boolean;
-  canceled?: boolean;
-  filePath?: string;
-  error?: string;
-}
-
 export interface ValidateKeyRequest {
   apiKey: string;
   provider?: LLMProvider;
@@ -441,6 +384,21 @@ export interface ExecAutofixResponse {
 
 export interface SchemaSaveRequest {
   schema: UISchema;
+}
+
+export interface SchemaSaveFixedJobRequest {
+  projectId: string;
+  /** Id of a job that already exists in the project's saved setup. */
+  workflowId: string;
+  /** The fixed command. Only this part of the job is accepted. */
+  execute: Workflow['execute'];
+}
+
+export interface ToolRepairEvent {
+  projectId: string;
+  state: 'repairing' | 'repaired' | 'failed';
+  /** Plain-language status line, e.g. "CLUI is repairing FFmpeg…". */
+  message: string;
 }
 
 export interface SchemaSaveResponse {
@@ -573,6 +531,8 @@ export interface ProjectInstallRequest {
   owner: string;
   repo: string;
   searchResult: SearchResult;
+  /** What the person asked for, in their words. Untrusted plain text (main bounds it to 300 characters); it only informs the AI prompt. */
+  intent?: string;
 }
 
 export interface ProjectInstallResponse {
@@ -831,6 +791,8 @@ export interface RunRecord {
   exitCode: number;
   outputFiles: string[];
   error?: string;
+  /** The form values used for this run (sanitized by HistoryStore). */
+  inputs?: Record<string, string | number | boolean | string[]>;
 }
 
 export interface ProjectGetHistoryRequest {
@@ -920,4 +882,23 @@ export interface ErrorLogGetResponse {
   logPath: string;
   /** Total count (before any truncation for the response) */
   total: number;
+}
+
+/** Outcome of "Sign in with OpenRouter". Never carries the key. */
+export interface OpenRouterSignInResult {
+  ok: boolean;
+  /** True when the person (or a newer sign-in) stopped it: not an error. */
+  canceled?: boolean;
+  error?: string;
+}
+
+export interface OpenRouterSignInStatus {
+  waiting: boolean;
+}
+
+export interface OpenRouterAuthAPI {
+  /** Opens the browser and resolves once sign-in finishes, is canceled or fails. */
+  start: () => Promise<OpenRouterSignInResult>;
+  cancel: () => Promise<OpenRouterSignInStatus>;
+  status: () => Promise<OpenRouterSignInStatus>;
 }

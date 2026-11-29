@@ -2,15 +2,15 @@
 // Matches the ElectronAPI interface in packages/main/src/preload.ts.
 
 import type {
-  ArtifactExportAPI,
   AssistantAPI,
   CreationsAPI,
-  SourceBuildAPI,
+  OpenRouterAuthAPI,
   DockerBuildRequest,
   DockerBuildResponse,
   DockerHealthResponse,
   ExecRunRequest,
   ExecRunResponse,
+  ExecPreviewResponse,
   ExecLogEvent,
   ExecCompleteEvent,
   FilePickRequest,
@@ -33,6 +33,8 @@ import type {
   ExecAutofixRequest,
   ExecAutofixResponse,
   SchemaSaveRequest,
+  SchemaSaveFixedJobRequest,
+  ToolRepairEvent,
   SchemaSaveResponse,
   GithubSearchRequest,
   GithubSearchResponse,
@@ -88,23 +90,14 @@ import type {
   FolderRunLogEvent,
   FolderRunCompleteEvent,
   FolderRunUrlEvent,
-  VoiceHealthResponse,
-  VoiceTranscribeRequest,
-  VoiceTranscribeResponse,
-  VoiceTranscriptionGetRequest,
-  VoiceTranscriptionGetResponse,
-  VoiceTranscriptionCancelRequest,
-  VoiceTranscriptionExportRequest,
-  VoiceTranscriptionExportResponse,
 } from '@gui-bridge/shared';
 
 declare global {
   interface Window {
     electronAPI: {
-      sourceBuilds: SourceBuildAPI;
-      exports: ArtifactExportAPI;
       assistant: AssistantAPI;
       creations: CreationsAPI;
+      openrouterAuth: OpenRouterAuthAPI;
       app: {
         getDesktopPath: () => Promise<string>;
         notify: (req: AppNotifyRequest) => Promise<void>;
@@ -121,6 +114,7 @@ declare global {
       exec: {
         run: (req: ExecRunRequest) => Promise<ExecRunResponse>;
         schemaRun: (req: ExecSchemaRunRequest) => Promise<ExecRunResponse>;
+        preview: (req: ExecSchemaRunRequest) => Promise<ExecPreviewResponse>;
         cancel: () => Promise<void>;
         autofix: (req: ExecAutofixRequest) => Promise<ExecAutofixResponse>;
       };
@@ -128,6 +122,7 @@ declare global {
         load: (req: SchemaLoadRequest) => Promise<SchemaLoadResponse>;
         generate: (req: SchemaGenerateRequest) => Promise<SchemaGenerateResponse>;
         save: (req: SchemaSaveRequest) => Promise<SchemaSaveResponse>;
+        saveFixedJob: (req: SchemaSaveFixedJobRequest) => Promise<SchemaSaveResponse>;
       };
       analyzer: {
         run: (req: AnalyzerRunRequest) => Promise<AnalyzerRunResponse>;
@@ -168,13 +163,6 @@ declare global {
       native: {
         checkCapabilities: () => Promise<NativeCapabilities>;
       };
-      voice: {
-        checkHealth: () => Promise<VoiceHealthResponse>;
-        transcribe: (req: VoiceTranscribeRequest) => Promise<VoiceTranscribeResponse>;
-        getTranscription: (req: VoiceTranscriptionGetRequest) => Promise<VoiceTranscriptionGetResponse>;
-        cancelTranscription: (req: VoiceTranscriptionCancelRequest) => Promise<void>;
-        exportTranscription: (req: VoiceTranscriptionExportRequest) => Promise<VoiceTranscriptionExportResponse>;
-      };
       projects: {
         install: (req: ProjectInstallRequest) => Promise<ProjectInstallResponse>;
         cancelInstall: (req: ProjectInstallCancelRequest) => Promise<ProjectInstallCancelResponse>;
@@ -202,6 +190,7 @@ declare global {
         folderRunComplete: (callback: (event: FolderRunCompleteEvent) => void) => () => void;
         folderRunUrl: (callback: (event: FolderRunUrlEvent) => void) => () => void;
         analysisProgress: (callback: (event: AnalysisProgressEvent) => void) => () => void;
+        toolRepair: (callback: (event: ToolRepairEvent) => void) => () => void;
         installProgress: (callback: (event: InstallProgressEvent) => void) => () => void;
         dockerStatus: (callback: (event: DockerStatusEvent) => void) => () => void;
         menuAction: (callback: (action: string) => void) => () => void;

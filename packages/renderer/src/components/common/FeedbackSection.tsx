@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import type { CSSProperties } from 'react';
 import type { ErrorRecord } from '@gui-bridge/shared';
+import { Button, Field } from '../ui/index.js';
+import '../SimpleMode/components/AIKeyForm.css';
 
 interface Props {
   compact?: boolean;
@@ -35,56 +36,48 @@ export function FeedbackSection({ compact = false }: Props) {
 
       await window.electronAPI.app.openExternal(`mailto:${SUPPORT_EMAIL}?subject=${subject}&body=${body}`);
       setStatus('Email draft opened.');
+      setMessage('');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setStatus(`Could not open email: ${msg}`);
+      void err;
+      setStatus('CLUI could not open your mail app. You can write to ' + SUPPORT_EMAIL + ' yourself.');
     } finally {
       setSending(false);
     }
   }
 
   return (
-    <section style={compact ? styles.compactSection : styles.section}>
-      <div style={styles.headerRow}>
-        <div>
-          <div style={styles.title}>Feedback</div>
-          <div style={styles.desc}>Send bugs, rough edges, or feature requests to {SUPPORT_EMAIL}.</div>
-        </div>
-      </div>
-
-      <textarea
-        value={message}
-        onChange={(e) => setMessage(e.target.value)}
-        placeholder="What happened, or what would make CLUI better?"
-        rows={compact ? 3 : 4}
-        style={styles.textarea}
-      />
-
-      <div style={styles.actionRow}>
-        <label style={styles.checkboxLabel}>
-          <input
-            type="checkbox"
-            checked={attachLogs}
-            onChange={(e) => setAttachLogs(e.target.checked)}
-            style={styles.checkbox}
+    <section className={compact ? 'ui-stack' : 'ui-stack fb--card'}>
+      {!compact && <h3 className="ui-h3">Feedback</h3>}
+      <Field label="Your message" hint={`Report a problem or suggest an idea. It goes to ${SUPPORT_EMAIL}.`}>
+        {({ inputId, describedBy }) => (
+          <textarea
+            id={inputId}
+            aria-describedby={describedBy}
+            className="ui-input"
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            placeholder="What happened, or what would make CLUI better?"
+            rows={compact ? 3 : 4}
           />
-          Attach logs
-        </label>
+        )}
+      </Field>
 
-        <button
-          type="button"
-          style={{
-            ...styles.sendBtn,
-            opacity: trimmedOpacity(message, sending),
-          }}
-          disabled={sending || !message.trim()}
-          onClick={sendFeedback}
-        >
-          {sending ? 'Opening…' : 'Send Email'}
-        </button>
+      <label className="fb__check">
+        <input type="checkbox" checked={attachLogs} onChange={(e) => setAttachLogs(e.target.checked)} />
+        <span>
+          Attach logs
+          <span className="ui-field__hint" style={{ display: 'block' }}>Adds recent error messages to help fix the problem.</span>
+        </span>
+      </label>
+
+      <div className="ui-row">
+        <Button variant="primary" loading={sending} disabled={!message.trim()} onClick={() => void sendFeedback()}>
+          Write email
+        </Button>
+        <span className="ui-small ui-muted">Opens a draft in your mail app.</span>
       </div>
 
-      {status && <div style={styles.status}>{status}</div>}
+      {status && <div className="ui-small ui-muted" role="status">{status}</div>}
     </section>
   );
 }
@@ -117,54 +110,3 @@ function formatRecord(record: ErrorRecord): string {
     record.detail ? `Detail: ${record.detail}` : '',
   ].filter(Boolean).join('\n');
 }
-
-function trimmedOpacity(message: string, sending: boolean): number {
-  return sending || !message.trim() ? 0.55 : 1;
-}
-
-const styles: Record<string, CSSProperties> = {
-  section: {
-    display: 'flex', flexDirection: 'column', gap: 10,
-    padding: '16px 18px',
-    background: 'var(--surface)',
-    border: '1px solid var(--border)', borderRadius: 10,
-  },
-  compactSection: {
-    display: 'flex', flexDirection: 'column', gap: 10,
-  },
-  headerRow: {
-    display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12,
-  },
-  title: {
-    fontSize: 13, fontWeight: 700, color: 'var(--text)',
-  },
-  desc: {
-    fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5, marginTop: 3,
-  },
-  textarea: {
-    width: '100%', boxSizing: 'border-box' as const,
-    resize: 'vertical' as const, minHeight: 82,
-    background: 'var(--surface-2)', border: '1px solid var(--border)',
-    borderRadius: 8, color: 'var(--text)', fontSize: 13,
-    padding: '9px 11px', fontFamily: 'inherit', outline: 'none',
-  },
-  actionRow: {
-    display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12,
-  },
-  checkboxLabel: {
-    display: 'flex', alignItems: 'center', gap: 8,
-    fontSize: 12, color: 'var(--text-muted)', cursor: 'pointer',
-  },
-  checkbox: {
-    margin: 0,
-  },
-  sendBtn: {
-    border: 'none', borderRadius: 8,
-    background: 'var(--accent)', color: 'var(--bg)',
-    fontWeight: 700, fontSize: 12, padding: '7px 12px',
-    cursor: 'pointer', fontFamily: 'inherit', flexShrink: 0,
-  },
-  status: {
-    fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.4,
-  },
-};

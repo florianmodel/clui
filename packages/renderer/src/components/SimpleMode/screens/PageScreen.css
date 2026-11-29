@@ -1,0 +1,6 @@
+.ps__title { overflow-wrap: anywhere; margin-bottom: 4px; }
+.ps__actions { flex-wrap: wrap; }
+.ps__status { min-height: 20px; display: flex; align-items: center; gap: 6px; }
+.ps__more { padding-top: 8px; border-top: 1px solid var(--border); }
+.ps__trash { color: var(--danger); }
+.ps__rename { display: flex; flex-direction: column; gap: 12px; }

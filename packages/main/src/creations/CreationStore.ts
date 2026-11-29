@@ -2,11 +2,11 @@ import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Creation } from '@gui-bridge/shared';
+import { cleanCreationTitle, displayCreationTitle } from './CreationTitle.js';
 
 /** Creation ids are UUIDs minted here; nothing else is ever joined onto the root. */
 export const CREATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const MAX_CREATION_BYTES = 1024 * 1024;
-const MAX_TITLE_CHARS = 80;
 const PAGE_FILE = 'index.html';
 const META_FILE = 'meta.json';
 
@@ -18,11 +18,7 @@ const META_FILE = 'meta.json';
 export const CREATION_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'";
 
-function cleanTitle(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  // eslint-disable-next-line no-control-regex
-  return value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE_CHARS);
-}
+const cleanTitle = cleanCreationTitle;
 
 /**
  * Turn a model's reply into the page that is saved. Model output is untrusted:
@@ -89,6 +85,34 @@ export class CreationStore {
     return creation;
   }
 
+  /** Renames one creation. The id is checked; the title is cleaned and must be 1-80 characters. */
+  rename(id: unknown, title: unknown): Creation {
+    const dir = this.dirFor(id);
+    const clean = cleanTitle(title);
+    if (!clean) throw new Error('Please enter a name.');
+    const file = path.join(dir, META_FILE);
+    if (!fs.existsSync(path.join(dir, PAGE_FILE))) throw new Error('That item is no longer there.');
+    let meta: Record<string, unknown> = {};
+    try {
+      meta = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+    } catch {
+      // A damaged record is replaced below.
+    }
+    const createdAt = typeof meta.createdAt === 'string' && !Number.isNaN(Date.parse(meta.createdAt))
+      ? new Date(meta.createdAt).toISOString()
+      : new Date(0).toISOString();
+    const creation: Creation = { id: path.basename(dir), title: clean, createdAt };
+    const staging = `${file}.tmp`;
+    try {
+      fs.writeFileSync(staging, JSON.stringify(creation), { mode: 0o600 });
+      fs.renameSync(staging, file);
+    } catch (error) {
+      fs.rmSync(staging, { force: true });
+      throw error;
+    }
+    return creation;
+  }
+
   /** Newest first. Folders that do not look like ours are ignored. */
   list(): Creation[] {
     let names: string[];
@@ -108,7 +132,7 @@ export class CreationStore {
           ? new Date(meta.createdAt).toISOString()
           : new Date(0).toISOString();
         // The id always comes from the folder name, never from the file.
-        items.push({ id: name, title: cleanTitle(meta.title) || 'Untitled', createdAt });
+        items.push({ id: name, title: displayCreationTitle(meta.title, () => fs.readFileSync(path.join(dir, PAGE_FILE), 'utf8')), createdAt });
       } catch {
         // Unreadable entries are skipped.
       }

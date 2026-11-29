@@ -8,7 +8,9 @@ import type {
   InstallProgressEvent,
   SearchResult,
   UISchema,
+  VerificationCheck,
 } from '@gui-bridge/shared';
+import type { IExecutor } from '../executor/IExecutor.js';
 import { describeExecution } from '@gui-bridge/shared';
 import { DockerManager } from '../docker/DockerManager.js';
 import { ImageBuilder } from '../docker/ImageBuilder.js';
@@ -27,6 +29,11 @@ import { findManagedPythonTool, findManagedTool, managedToolStore, pythonToolIns
 import { InstallStateStore } from './InstallStateStore.js';
 import { WorkflowVerifier } from './WorkflowVerifier.js';
 import { SchemaValidator } from '../analyzer/SchemaValidator.js';
+import { sanitizeIntent } from '../analyzer/prompts/generate-schema.js';
+import type { RawCompletionClient } from '../analyzer/WorkflowRepair.js';
+import { SmokeTester, type SmokeConsent } from './SmokeTester.js';
+import { sandboxAvailable } from '../executor/sandbox-profile.js';
+import { sampleExtensions, writeSampleFile } from './SampleFiles.js';
 import { WebAppDetector, WebAppRuntime } from '../web/index.js';
 
 const execFileAsync = promisify(execFile);
@@ -39,6 +46,31 @@ export interface ProjectManagerOptions {
    * install/setup) run on the host. Returning false aborts the installation.
    */
   confirmWebAppScripts?: (info: { repo: string; scripts: string[] }) => Promise<boolean>;
+}
+
+/** Per-install inputs that come from the person, not from the project. */
+export interface InstallExtras {
+  /** What the person asked for, in their words (untrusted: only reaches the prompt). */
+  intent?: string;
+  /**
+   * Main-process consent for trying the new jobs on sample files. Without it
+   * jobs are left untested (never run without the person's consent).
+   */
+  confirmSmokeTest?: (consent: SmokeConsent) => Promise<boolean>;
+}
+
+/**
+ * Sample runs need no question when they are sealed: no network, writes only
+ * to their own temp folders. Where the sandbox is unavailable they are skipped
+ * (jobs stay usable, just untested).
+ */
+const confirmIfSandboxed = async (): Promise<boolean> => sandboxAvailable();
+
+interface SmokeContext {
+  llm: ILLMClient | null;
+  intent?: string;
+  confirm?: InstallExtras['confirmSmokeTest'];
+  send: (stage: InstallProgressEvent['stage'], message: string) => void;
 }
 
 export class ProjectManager {
@@ -77,6 +109,8 @@ export class ProjectManager {
    * same project are serialized, so a concurrent install cannot corrupt a
    * clone mid-flight and remove/update cannot race an active install.
    */
+  private readonly installsInFlight = new Map<string, Promise<ProjectMeta>>();
+
   private async withProjectLock<T>(projectId: string, operation: () => Promise<T>): Promise<T> {
     const previous = this.projectLocks.get(projectId) ?? Promise.resolve();
     let release!: () => void;
@@ -117,14 +151,21 @@ export class ProjectManager {
     searchResult: SearchResult,
     llmClient: ILLMClient | null,
     onProgress: (event: InstallProgressEvent) => void,
+    extras?: InstallExtras,
   ): Promise<ProjectMeta> {
     if (!OWNER_RE.test(owner) || !REPO_RE.test(repo) || repo === '.' || repo === '..') {
       throw new Error('Invalid GitHub repository identifier.');
     }
     const projectId = `${owner}--${repo}`;
-    return this.withProjectLock(projectId, () =>
-      this.doInstall(owner, repo, projectId, searchResult, llmClient, onProgress),
-    );
+    // A second request for a setup that is already running joins it instead
+    // of starting over (double-clicks, a screen mounted twice, retries).
+    const inFlight = this.installsInFlight.get(projectId);
+    if (inFlight) return inFlight;
+    const run = this.withProjectLock(projectId, () =>
+      this.doInstall(owner, repo, projectId, searchResult, llmClient, onProgress, extras),
+    ).finally(() => this.installsInFlight.delete(projectId));
+    this.installsInFlight.set(projectId, run);
+    return run;
   }
 
   private async doInstall(
@@ -134,6 +175,7 @@ export class ProjectManager {
     searchResult: SearchResult,
     llmClient: ILLMClient | null,
     onProgress: (event: InstallProgressEvent) => void,
+    extras?: InstallExtras,
   ): Promise<ProjectMeta> {
     const imageTag = `gui-bridge-${projectId}`.toLowerCase();
     const knownEntry = KnownToolRegistry.lookup(projectId);
@@ -145,6 +187,7 @@ export class ProjectManager {
       this.installState.update(projectId, stage, message);
       onProgress({ projectId, stage, message });
     };
+    const smoke: SmokeContext = { llm: llmClient, intent: sanitizeIntent(extras?.intent), confirm: extras?.confirmSmokeTest ?? confirmIfSandboxed, send };
 
     try {
       // Step 1: Clone
@@ -291,7 +334,7 @@ export class ProjectManager {
         };
 
         send('verifying', 'Running compatibility checks…');
-        meta = await this.verifyAndClassify(meta, registrySchema, !!knownEntry, registryHit.fixtureTested);
+        meta = await this.verifyAndClassify(meta, registrySchema, !!knownEntry, registryHit.fixtureTested, smoke);
 
         this.saveMeta(meta);
         send('complete', meta.supportTier === 'unsupported' ? 'Installed, but verification found compatibility problems.' : `Ready to use! (${meta.supportTier === 'verified' ? 'Verified' : 'Compatible'} template)`);
@@ -345,7 +388,7 @@ export class ProjectManager {
       if (llmClient) {
         send('generating', 'Generating interface with AI…');
         try {
-          const { schema } = await llmClient.generateUISchema(dump, schemaImageKey);
+          const { schema } = await llmClient.generateUISchema(dump, schemaImageKey, { intent: smoke.intent });
           // Hard gate before anything reaches disk (Analyzer enforces the same
           // rule for its own pipeline — this covers direct LLM clients).
           this.schemaValidator.validate(schema);
@@ -396,7 +439,7 @@ export class ProjectManager {
       if (schemaPath) {
         const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8')) as UISchema;
         send('verifying', 'Checking the generated workflows…');
-        meta = await this.verifyAndClassify(meta, schema, !!knownEntry);
+        meta = await this.verifyAndClassify(meta, schema, !!knownEntry, false, smoke);
       } else {
         meta.supportTier = knownEntry ? 'compatible' : 'experimental';
         meta.supportReason = 'Installation is available, but workflows have not been generated or verified yet.';
@@ -468,7 +511,7 @@ export class ProjectManager {
     const schemaImageKey = meta.executionMode === 'native' && meta.nativeBinary
       ? `native:${meta.nativeBinary}`
       : meta.dockerImage;
-    const { schema } = await llmClient.generateUISchema(dump, schemaImageKey);
+    let { schema } = await llmClient.generateUISchema(dump, schemaImageKey);
 
     // Hard gate before anything reaches disk
     this.schemaValidator.validate(schema);
@@ -488,7 +531,10 @@ export class ProjectManager {
       schemaSource: 'llm',
     };
     send('verifying', 'Checking the generated workflows…');
-    updatedMeta = await this.verifyAndClassify(updatedMeta, schema, !!KnownToolRegistry.lookup(projectId));
+    const regenerated = await this.verifyClassifyAndRepair(updatedMeta, schema, !!KnownToolRegistry.lookup(projectId), false,
+      { llm: llmClient, confirm: confirmIfSandboxed, send });
+    updatedMeta = regenerated.meta;
+    schema = regenerated.schema;
     this.saveMeta(updatedMeta);
     send('complete', 'Interface ready!');
 
@@ -535,6 +581,14 @@ export class ProjectManager {
     } catch {
       return null;
     }
+  }
+
+  /** Replace the project's saved setup (callers validate first). */
+  saveSchema(projectId: string, schema: UISchema): boolean {
+    const meta = this.getMeta(projectId);
+    if (!meta?.schemaPath) return false;
+    this.writeJsonAtomic(meta.schemaPath, schema);
+    return true;
   }
 
   /** Returns false if any non-multiple file_input step lacks a {step_id} in any workflow command. */
@@ -672,7 +726,7 @@ export class ProjectManager {
     const schemaImageKey = meta.executionMode === 'native' && meta.nativeBinary
       ? `native:${meta.nativeBinary}`
       : meta.dockerImage;
-    const { schema } = await llmClient.generateUISchema(dump, schemaImageKey);
+    let { schema } = await llmClient.generateUISchema(dump, schemaImageKey);
 
     // Hard gate + verify BEFORE any write: if generation or verification fails,
     // the previous schema stays on disk and meta still describes it.
@@ -691,7 +745,10 @@ export class ProjectManager {
       installedAt: new Date().toISOString(),
     };
     send('verifying', 'Re-checking compatibility after the update…');
-    updatedMeta = await this.verifyAndClassify(updatedMeta, schema, !!knownEntry);
+    const updated = await this.verifyClassifyAndRepair(updatedMeta, schema, !!knownEntry, false,
+      { llm: llmClient, confirm: confirmIfSandboxed, send });
+    updatedMeta = updated.meta;
+    schema = updated.schema;
 
     const schemaPath = path.join(this.getProjectDir(projectId), 'schema.json');
     this.writeJsonAtomic(schemaPath, schema);
@@ -793,17 +850,87 @@ export class ProjectManager {
     this.writeJsonAtomic(path.join(this.getProjectDir(meta.projectId), 'meta.json'), meta);
   }
 
-  private async verifyAndClassify(meta: ProjectMeta, schema: UISchema, knownTool: boolean, fixtureAttested = false): Promise<ProjectMeta> {
+  private async verifyAndClassify(meta: ProjectMeta, schema: UISchema, knownTool: boolean, fixtureAttested = false, smoke?: SmokeContext): Promise<ProjectMeta> {
+    return (await this.verifyClassifyAndRepair(meta, schema, knownTool, fixtureAttested, smoke)).meta;
+  }
+
+  /** Like verifyAndClassify, and also returns the setup as it stands after hiding and repairs. */
+  private async verifyClassifyAndRepair(meta: ProjectMeta, schema: UISchema, knownTool: boolean, fixtureAttested = false, smoke?: SmokeContext): Promise<{ meta: ProjectMeta; schema: UISchema }> {
     const executor = await this.executorRouter.forProject(meta);
-    const verification = await this.verifier.verify(schema, executor, meta.analyzerCommand, fixtureAttested);
+    let current = schema;
+    let verification = await this.verifier.verify(current, executor, meta.analyzerCommand, fixtureAttested);
+    const extraChecks: VerificationCheck[] = [];
+    // One broken generated job must not block the tool's working ones: hide
+    // the jobs that failed their checks and keep the rest.
+    const failedIds = verification.checks
+      .filter((check) => check.id.startsWith('workflow:') && check.status === 'failed')
+      .map((check) => check.id.slice('workflow:'.length));
+    if (verification.executableReady && failedIds.length > 0 && verification.runnableWorkflowCount > 0 && meta.schemaPath) {
+      current = { ...current, workflows: current.workflows.filter((workflow) => !failedIds.includes(workflow.id)) };
+      this.writeJsonAtomic(meta.schemaPath, current);
+      verification = await this.verifier.verify(current, executor, meta.analyzerCommand, fixtureAttested);
+      extraChecks.push({
+        id: 'hidden-workflows', label: 'Jobs hidden because they failed checks', status: 'skipped', detail: failedIds.join(', '),
+      });
+    }
+
+    // Try each remaining job once on a sample input, repairing what fails.
+    if (smoke && verification.executableReady && current.workflows.length > 0 && meta.schemaPath) {
+      const outcome = await this.runSmokeTests(current, executor, smoke);
+      if (outcome) {
+        current = outcome.schema;
+        const failed = outcome.results.filter((r) => r.status === 'failed').map((r) => r.workflowId);
+        const survivors = outcome.results.filter((r) => r.status !== 'failed').length;
+        // Hide failing jobs only while something else still works.
+        const hidden = survivors > 0 ? failed : [];
+        if (hidden.length > 0) current = { ...current, workflows: current.workflows.filter((w) => !hidden.includes(w.id)) };
+        if (hidden.length > 0 || outcome.repairedIds.length > 0) {
+          this.writeJsonAtomic(meta.schemaPath, current);
+          verification = await this.verifier.verify(current, executor, meta.analyzerCommand, fixtureAttested);
+        }
+        for (const result of outcome.results) {
+          extraChecks.push({
+            id: `smoke:${result.workflowId}`, label: result.name,
+            status: result.status === 'passed' ? 'passed' : result.status === 'failed' ? 'failed' : 'skipped',
+            detail: result.status === 'passed'
+              ? (result.repaired ? `${result.detail} CLUI fixed it first.` : result.detail)
+              : result.status === 'failed' ? `Failed on a sample file. ${result.detail}`.trim() : `Not tested. ${result.detail}`,
+          });
+        }
+        if (hidden.length > 0) {
+          extraChecks.push({ id: 'hidden-after-test', label: 'Jobs hidden because they failed a test', status: 'skipped', detail: hidden.join(', ') });
+        }
+      }
+    }
+    verification.checks.push(...extraChecks);
     const support = this.verifier.assignTier(meta, verification, knownTool);
     return {
-      ...meta,
-      status: support.tier === 'unsupported' ? 'unsupported' : meta.status,
-      supportTier: support.tier,
-      supportReason: support.reason,
-      verification,
+      schema: current,
+      meta: {
+        ...meta,
+        status: support.tier === 'unsupported' ? 'unsupported' : meta.status,
+        supportTier: support.tier,
+        supportReason: support.reason,
+        verification,
+      },
     };
+  }
+
+  private async runSmokeTests(schema: UISchema, executor: IExecutor, smoke: SmokeContext) {
+    if (!smoke.confirm) return null;
+    const maybeRaw = smoke.llm as (ILLMClient & Partial<RawCompletionClient>) | null;
+    const llm = maybeRaw && typeof maybeRaw.rawComplete === 'function' ? (maybeRaw as RawCompletionClient) : null;
+    try {
+      return await new SmokeTester({
+        executor, llm, intent: smoke.intent,
+        sampleExtensions, writeSampleFile,
+        confirm: smoke.confirm,
+        onProgress: (message) => smoke.send('verifying', message),
+      }).test(schema);
+    } catch {
+      // Testing is a bonus: a problem in the tester must never fail the install.
+      return null;
+    }
   }
 
   private classifyInstallError(message: string): 'network' | 'runtime' | 'analysis' | 'generation' | 'filesystem' | 'unknown' {

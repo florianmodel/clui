@@ -112,6 +112,7 @@ export class NativeInstallManager {
     onLog: LogCallback,
     projectId?: string,
     onProgress?: (pct: number) => void,
+    options: { reinstall?: boolean } = {},
   ): Promise<InstallResult> {
     const pm = await this.pickPackageManager(entry.install);
     if (!pm) {
@@ -121,8 +122,8 @@ export class NativeInstallManager {
       };
     }
 
-    const cmd = await this.buildInstallCommand(pm, entry.install);
-    onLog('system', `Installing via ${pm}: ${cmd.join(' ')}`);
+    const cmd = await this.buildInstallCommand(pm, entry.install, !!options.reinstall);
+    onLog('system', `${options.reinstall ? 'Reinstalling' : 'Installing'} via ${pm}: ${cmd.join(' ')}`);
     onProgress?.(5);
 
     return new Promise((resolve) => {
@@ -173,20 +174,22 @@ export class NativeInstallManager {
     return check.installed ? (check.version ?? 'installed') : null;
   }
 
-  private async buildInstallCommand(pm: PackageManager, install: NativeInstall): Promise<string[]> {
+  private async buildInstallCommand(pm: PackageManager, install: NativeInstall, reinstall = false): Promise<string[]> {
     switch (pm) {
       case 'brew':
-        return ['brew', 'install', install.brew!];
+        // A reinstall relinks the formula against the libraries now on disk,
+        // which is what repairs a tool another install left half-broken.
+        return ['brew', reinstall ? 'reinstall' : 'install', install.brew!];
       case 'apt':
         // Non-interactive sudo from a GUI app cannot prompt for a password and
         // would silently root-install under NOPASSWD — never select apt.
         throw new Error('apt installs require an interactive terminal and are not supported.');
       case 'pip':
-        return [await this.detectPipBinary(), 'install', '--user', install.pip!];
+        return [await this.detectPipBinary(), 'install', '--user', ...(reinstall ? ['--force-reinstall'] : []), install.pip!];
       case 'npm':
         return ['npm', 'install', '-g', install.npm!];
       case 'cargo':
-        return ['cargo', 'install', install.cargo!];
+        return ['cargo', 'install', ...(reinstall ? ['--force'] : []), install.cargo!];
     }
   }
 

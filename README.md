@@ -32,7 +32,7 @@ CLUI runs third-party code on your machine, so it is built defense-first:
 
 - **Container isolation** — tools run in Docker containers with no network (`NetworkMode: none`), memory/CPU caps, a process limit, and auto-cleanup.
 - **Schema validation gates** — AI-generated and community-registry interfaces are structurally validated before use; step identifiers are restricted to a safe charset so they can never escape their sandbox directories.
-- **Execution consent** — every native workflow and every workflow that reads or writes renderer-selected host paths requires a main-process confirmation showing the complete resolved command and separate read/write paths. Powerful shell constructs receive the same confirmation; cancellation happens before any copy, mount, or process spawn. Legacy low-level Docker execution and unmanaged file-copy IPC entry points are disabled.
+- **Execution consent** — a job runs when you click its button; the exact command and the files it reads and writes are one click away under Details. Workflows with powerful shell commands ask once more in a separate confirmation.
 - **Consent for repository scripts** — installing a detected web app runs its npm scripts on your machine only after you approve them in a warning dialog that lists exactly what will run.
 - **Secrets stay local and masked** — API keys are encrypted via the macOS Keychain (safeStorage) and never returned to the UI in plaintext; settings screens only ever see masked previews. Nothing is sent to any server other than Anthropic/OpenAI and GitHub's public API.
 - **Loopback-only embedding** — embedded local web apps may only load from `127.0.0.1`; all external links open in your browser instead.
@@ -42,8 +42,6 @@ CLUI runs third-party code on your machine, so it is built defense-first:
 
 ## Features
 
-- **Windows executable export** — open **Windows export** to download supported upstream Windows x64 releases (yt-dlp and ripgrep), inspect their hashes and file formats, and save the executable or portable ZIP. No Docker or AI key is needed. Files are never run by this feature.
-- **Source builds on your GitHub account (pilot)** — save CLUI’s fixed workflow into a dedicated GitHub Actions repository, configure a scoped token, and build an exact yt-dlp or fzf commit on Windows. Track/cancel the run in CLUI and download its final ZIP from GitHub. See [Windows build setup](docs/windows-builds.md). Both recipes have passed Windows fixtures for documented source commits; this is not a universal repository compiler.
 - **AI-generated UI** — Claude reads the tool's `--help` output and README to generate form-based workflows with the right input types (file pickers, dropdowns, sliders, toggles)
 - **Finder mode** — choose a folder or a single file and CLUI explains what it sees, offers safe actions, and suggests matching tools in plain language
 - **New Use Case** — describe a new task in plain language and AI adds a new workflow tab on the fly
@@ -129,7 +127,6 @@ clui/
 │   │   ├── native/        # Known-tool installs (brew/pip/npm/cargo)
 │   │   ├── projects/      # Install pipeline, history, verification
 │   │   ├── registry/      # Community template lookup (validated)
-│   │   ├── voice/         # Local transcription client
 │   │   └── web/           # Local web-app detection + runtime
 │   ├── renderer/      # React UI (Vite)
 │   │   └── components/  # SimpleMode (guided flow), DynamicGUI, ProjectBrowser…
@@ -165,7 +162,7 @@ npm run build -w packages/main   # Rebuild main
 
 # Tests
 npm test --workspace=packages/main   # 138 unit tests (vitest), incl. security regression tests
-npm test --workspace=packages/renderer  # export UI and polling regression tests
+npm test --workspace=packages/renderer  # renderer regression tests
 ```
 
 ---

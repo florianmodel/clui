@@ -1,6 +1,7 @@
 import { ipcMain, shell, type BrowserWindow } from 'electron';
 import { IPCChannel, type AssistantBuildResponse, type AssistantPlanResponse, type AssistantTurnResponse, type Creation } from '@gui-bridge/shared';
 import { CreationStore, prepareCreationPage } from '../creations/CreationStore.js';
+import { creationTitle } from '../creations/CreationTitle.js';
 import { getCreationsDir } from '../paths.js';
 import { VoiceAssistant, parseTurnRequest } from '../assistant/index.js';
 import { resolveOpenRouterModel } from '../analyzer/OpenAIClient.js';
@@ -72,7 +73,8 @@ export function registerAssistantHandlers(getWindow: () => BrowserWindow | null)
       const made = await assistant.build(sessionId);
       // The window may have gone or navigated while the page was being written.
       assertMainFrameSender(event, getWindow());
-      const creation = creations.save({ title: made.title, page: prepareCreationPage(made.raw) });
+      const page = prepareCreationPage(made.raw);
+      const creation = creations.save({ title: creationTitle(page, made.title), page });
       return { ok: true, creation };
     } catch (error: unknown) {
       return { ok: false, error: error instanceof Error ? error.message : 'Something went wrong. Please try again.' };
@@ -104,6 +106,16 @@ export function registerAssistantHandlers(getWindow: () => BrowserWindow | null)
   });
   onCreation(IPCChannel.CREATIONS_SHOW, async (id) => { shell.showItemInFolder(creations.pageFor(id)); });
   onCreation(IPCChannel.CREATIONS_REMOVE, async (id) => { await shell.trashItem(creations.dirFor(id)); });
+
+  ipcMain.handle(IPCChannel.CREATIONS_RENAME, (event, request: unknown): { ok: boolean; error?: string; creation?: Creation } => {
+    try {
+      assertMainFrameSender(event, getWindow());
+      const req = request as { id?: unknown; title?: unknown } | null;
+      return { ok: true, creation: creations.rename(req?.id, req?.title) };
+    } catch (error: unknown) {
+      return { ok: false, error: error instanceof Error ? error.message : 'That did not work.' };
+    }
+  });
 
   ipcMain.handle(IPCChannel.ASSISTANT_END, (event, request: unknown): void => {
     assertMainFrameSender(event, getWindow());

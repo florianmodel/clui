@@ -17,7 +17,7 @@ This note records the requested release hardening and validation in the current 
 - `npm test -w packages/renderer`: 5 tests passed.
 - `npm run build`: TypeScript checks, renderer production bundle, and main-process bundle passed.
 - Focused consent tests cover accepted and canceled dialogs, full command/read/write detail, dialog errors, and frame replacement after an async dialog.
-- Recipe revision 2 passed actual Windows builds and fixtures for both yt-dlp and fzf. Both final executable hashes match their manifests. [Run links, source commits, and hashes](../windows-builds.md#live-validation--2026-09-10).
+- Recipe revision 2 passed actual Windows builds and fixtures for both yt-dlp and fzf. Both final executable hashes match their manifests.
 - Final `npm audit --json`: zero vulnerabilities. The obsolete nested Electron 34 dependency was removed; Electron 43.1.0 is the sole runtime. Compatible transitive updates and Vitest/coverage 4.1.11 remove the reported advisories while retaining Node 20 test support.
 - Lint: zero errors, 14 existing warnings. `git diff --check` passed.
 - Final unsigned arm64 and x64 DMGs were built with publishing disabled. `npm run package:validate` checks both app bundles, identities, versions, icons, ASAR entries, renderer assets, and analyzer resources against the current build. It rejected the earlier stale bundles and passed after rebuilding.

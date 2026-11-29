@@ -98,17 +98,18 @@ export class PythonToolInstaller {
    * Install `tool` at its pinned version. `key` (usually the project id) lets
    * `cancel` reach this install. Returns the installed command's path.
    */
-  async install(tool: ManagedPythonTool, key: string, onLog: (message: string) => void = () => {}): Promise<string> {
+  async install(tool: ManagedPythonTool, key: string, onLog: (message: string) => void = () => {}, options: { force?: boolean } = {}): Promise<string> {
     assertSafe(tool);
     const command = path.join(this.binDir(), tool.binary);
-    if (this.isInstalled(tool)) return command;
+    // `force` is a repair: the same pinned version is installed again.
+    if (this.isInstalled(tool) && !options.force) return command;
     if (this.active.has(key)) throw new Error('An install for this tool is already running');
 
     const uv = await this.store.install(UV_RUNTIME, key, onLog);
     fs.mkdirSync(this.home, { recursive: true });
 
     onLog(`Installing ${tool.package} ${tool.version} (this downloads Python the first time)…`);
-    const args = ['tool', 'install', '--python', tool.python, `${tool.package}==${tool.version}`];
+    const args = ['tool', 'install', ...(options.force ? ['--force'] : []), '--python', tool.python, `${tool.package}==${tool.version}`];
     const exitCode = await new Promise<number>((resolve, reject) => {
       const proc = this.spawn(uv, args, { env: this.uvEnvironment(), stdio: ['ignore', 'pipe', 'pipe'] });
       this.active.set(key, proc);

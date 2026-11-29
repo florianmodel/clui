@@ -7,6 +7,8 @@ import { assertSafeBindingIds } from './binding-guard.js';
 import { executableSearchPath } from '../runtime/SystemPath.js';
 import type { ExecutionResult, LogCallback } from '../docker/DockerManager.js';
 import type { IExecutor, ExecuteOptions, CaptureResult } from './IExecutor.js';
+import { deliverOutputs, listFiles } from './output-delivery.js';
+import { SANDBOX_EXEC, buildSandboxProfile, osTempDir, sandboxAvailable } from './sandbox-profile.js';
 
 function executionEnvironment(extra?: Record<string, string>): NodeJS.ProcessEnv {
   const allowed = ['HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'SHELL'];
@@ -43,7 +45,9 @@ export class NativeExecutor implements IExecutor {
 
     const fileBindings = inputBindings.filter((binding) => binding.type === 'file_input');
     const tempInputDir = fileBindings.length > 0 ? fs.mkdtempSync(path.join(os.tmpdir(), 'clui-input-')) : null;
-    const tempOutputDir = outputDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'clui-output-'));
+    // The tool always writes into a private, empty folder. Afterwards only its
+    // new files are copied to the folder the person chose (never overwriting).
+    const tempOutputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clui-output-'));
 
     try {
       // Copy file_input steps into a temp /input tree with per-step subdirectories.
@@ -64,15 +68,23 @@ export class NativeExecutor implements IExecutor {
 
       onLog('system', `[Native] ${preview}`);
 
-      const result = await this.spawnExecution(rewritten, { env, timeoutMs }, onLog);
+      const sandboxed = opts.sandbox !== undefined && sandboxAvailable();
+      const sandboxProfile = sandboxed
+        ? buildSandboxProfile([
+            ...(opts.sandbox?.writableDirs ?? []),
+            tempOutputDir,
+            ...(tempInputDir ? [tempInputDir] : []),
+            osTempDir(),
+          ])
+        : undefined;
+      const result = await this.spawnExecution(rewritten, { env, timeoutMs, sandboxProfile }, onLog);
 
-      const outputFiles: string[] = [];
-      if (fs.existsSync(tempOutputDir)) {
-        try {
-          outputFiles.push(...this.collectFiles(tempOutputDir));
-        } catch {
-          // Permissions issue or race with cleanup — return empty list rather than crash
-        }
+      let outputFiles: string[] = [];
+      try {
+        outputFiles = listFiles(tempOutputDir);
+        if (outputDir) outputFiles = deliverOutputs(outputFiles, outputDir);
+      } catch (error: unknown) {
+        onLog('system', `[Native] Could not collect the result: ${error instanceof Error ? error.message : String(error)}`);
       }
 
       return {
@@ -81,10 +93,13 @@ export class NativeExecutor implements IExecutor {
         stdout: result.stdout,
         stderr: result.stderr,
         error: result.exitCode !== 0 ? result.stderr || `Exited with code ${result.exitCode}` : undefined,
+        ...(opts.sandbox ? { sandboxed } : {}),
       };
     } finally {
       if (tempInputDir) fs.rmSync(tempInputDir, { recursive: true, force: true });
-      // Output dirs are intentionally kept so the renderer can open generated files.
+      // Without a chosen folder the private output folder is kept so the
+      // renderer can open the generated files from there.
+      if (outputDir) fs.rmSync(tempOutputDir, { recursive: true, force: true });
     }
   }
 
@@ -221,17 +236,16 @@ export class NativeExecutor implements IExecutor {
 
   private spawnExecution(
     execution: ResolvedExecution,
-    opts: { env?: Record<string, string>; timeoutMs: number },
+    opts: { env?: Record<string, string>; timeoutMs: number; sandboxProfile?: string },
     onLog: LogCallback,
   ): Promise<CaptureResult> {
     return new Promise((resolve) => {
-      const proc = execution.mode === 'shell'
-        ? spawn('sh', ['-lc', execution.shellScript ?? ''], {
-            env: executionEnvironment(opts.env),
-          })
-        : spawn(execution.executable ?? '', execution.args ?? [], {
-            env: executionEnvironment(opts.env),
-          });
+      const [file, args] = execution.mode === 'shell'
+        ? ['sh', ['-lc', execution.shellScript ?? '']] as const
+        : [execution.executable ?? '', execution.args ?? []] as const;
+      const proc = opts.sandboxProfile
+        ? spawn(SANDBOX_EXEC, ['-p', opts.sandboxProfile, file, ...args], { env: executionEnvironment(opts.env) })
+        : spawn(file, [...args], { env: executionEnvironment(opts.env) });
 
       this.activeProcess = proc;
 
@@ -291,16 +305,4 @@ export class NativeExecutor implements IExecutor {
     return this.maxCapturedBytes;
   }
 
-  private collectFiles(dir: string): string[] {
-    const files: string[] = [];
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        files.push(...this.collectFiles(fullPath));
-      } else if (entry.isFile()) {
-        files.push(fullPath);
-      }
-    }
-    return files;
-  }
 }

@@ -28,6 +28,7 @@ import {
   type SchemaLoadRequest,
   type SchemaLoadResponse,
   type ExecSchemaRunRequest,
+  type ExecPreviewResponse,
   type AnalyzerRunRequest,
   type AnalyzerRunResponse,
   type SchemaGenerateRequest,
@@ -40,6 +41,7 @@ import {
   type ExecAutofixRequest,
   type ExecAutofixResponse,
   type SchemaSaveRequest,
+  type SchemaSaveFixedJobRequest,
   type SchemaSaveResponse,
   type GithubSearchRequest,
   type GithubSearchResponse,
@@ -88,15 +90,6 @@ import {
   type AppNotifyRequest,
   type InstallProgressEvent,
   type Workflow,
-  type VoiceHealthResponse,
-  type VoiceTranscribeRequest,
-  type VoiceTranscribeResponse,
-  type VoiceTranscriptionGetRequest,
-  type VoiceTranscriptionGetResponse,
-  type VoiceTranscriptionCancelRequest,
-  type VoiceTranscriptionExportRequest,
-  type VoiceTranscriptionExportResponse,
-  type TranscriptSegment,
 } from '@gui-bridge/shared';
 
 import { DockerManager } from '../docker/index.js';
@@ -110,21 +103,21 @@ import {
 import { Analyzer } from '../analyzer/index.js';
 import { LLMClient, MockLLMClient, type ILLMClient } from '../analyzer/LLMClient.js';
 import { OpenAIClient } from '../analyzer/OpenAIClient.js';
-import type { AppConfig, NativeCapabilities } from '@gui-bridge/shared';
+import type { AppConfig, NativeCapabilities, RunRecord } from '@gui-bridge/shared';
 import { SchemaCache } from '../analyzer/SchemaCache.js';
 import { configManager } from '../config/ConfigManager.js';
 import { NativeInstallManager } from '../native/index.js';
 import { getScriptsDir, getProjectsDir } from '../paths.js';
-import { buildFixCommandPrompt } from '../analyzer/prompts/fix-command.js';
-import { buildDiagnosePrompt } from '../analyzer/prompts/diagnose-error.js';
+import { repairWorkflow } from '../analyzer/WorkflowRepair.js';
 import { buildAddWorkflowPrompt } from '../analyzer/prompts/add-workflow.js';
-import { TOKEN_LIMITS } from '../analyzer/models.js';
 import { buildRepoRecommendationPrompt } from '../analyzer/prompts/recommend-repos.js';
 import { buildFormFillPrompt } from '../analyzer/prompts/fill-form.js';
 import { SchemaValidator } from '../analyzer/SchemaValidator.js';
 import { GitHubClient } from '../github/GitHubClient.js';
 import { ProjectManager } from '../projects/ProjectManager.js';
 import { HistoryStore } from '../projects/HistoryStore.js';
+import { createToolDoctor } from '../projects/ToolDoctorRuntime.js';
+import { applyFixedJob } from '../projects/FixedJob.js';
 import {
   FileContextService,
   FolderActionRunner,
@@ -133,11 +126,11 @@ import {
   RecentFoldersStore,
 } from '../finder/index.js';
 import { errorLogger } from '../ErrorLogger.js';
-import { VoiceServiceClient } from '../voice/index.js';
 import { managedToolStore, pythonToolInstaller } from '../tools/index.js';
 import { setManagedBinDirProvider } from '../runtime/SystemPath.js';
 import { hasLLMKey, maskConfigSecrets, sanitizeConfigUpdate } from '../config/llm-config.js';
-import { assertMainFrameSender, confirmExecutionConsent, rejectLegacyLowLevelExecution, rejectUnmanagedFileCopy, requiresExecutionConsent } from './security.js';
+import { showConsentSheet } from './ConsentSheet.js';
+import { assertMainFrameSender, confirmExecutionConsent, rejectLegacyLowLevelExecution, rejectUnmanagedFileCopy, summarizeRunPaths } from './security.js';
 
 /** Instantiate the correct LLM client based on config. Returns MockLLMClient if no key. */
 function makeLLMClient(config: AppConfig): ILLMClient {
@@ -161,35 +154,7 @@ const executorRouter = new ExecutorRouter(docker);
 const schemaCache = new SchemaCache();
 const schemaValidator = new SchemaValidator();
 const githubClient = new GitHubClient();
-const voiceService = new VoiceServiceClient();
 
-function timestamp(seconds: number, separator: ',' | '.'): string {
-  const millis = Math.max(0, Math.round(seconds * 1000));
-  const hh = Math.floor(millis / 3_600_000);
-  const mm = Math.floor((millis % 3_600_000) / 60_000);
-  const ss = Math.floor((millis % 60_000) / 1000);
-  const ms = millis % 1000;
-  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}${separator}${String(ms).padStart(3, '0')}`;
-}
-
-function segmentText(segment: TranscriptSegment): string {
-  return `${segment.speaker ? `${segment.speaker}: ` : ''}${segment.text.trim()}`;
-}
-
-function serializeTranscript(req: VoiceTranscriptionExportRequest): string {
-  const segments = req.job.segments ?? [];
-  if (req.format === 'json') return `${JSON.stringify(req.job, null, 2)}\n`;
-  if (req.format === 'txt') {
-    return segments.length > 0 ? `${segments.map(segmentText).join('\n')}\n` : `${req.job.text ?? ''}\n`;
-  }
-  const cues = segments.map((segment, index) => {
-    const timing = `${timestamp(segment.start, req.format === 'srt' ? ',' : '.')} --> ${timestamp(segment.end, req.format === 'srt' ? ',' : '.')}`;
-    return req.format === 'srt'
-      ? `${index + 1}\n${timing}\n${segmentText(segment)}`
-      : `${timing}\n${segmentText(segment)}`;
-  }).join('\n\n');
-  return req.format === 'vtt' ? `WEBVTT\n\n${cues}\n` : `${cues}\n`;
-}
 const historyStore = new HistoryStore();
 const recentFoldersStore = new RecentFoldersStore();
 const recentFilesStore = new RecentFilesStore();
@@ -260,33 +225,6 @@ function cloneJson<T>(value: T): T {
 function validateSchemaWarnings(schema: { projectId: string; projectName: string; description: string; version: string; dockerImage: string; workflows: Workflow[] }): string[] {
   const cloned = cloneJson(schema);
   return schemaValidator.validate(cloned);
-}
-
-function buildUpdatedExecute(
-  base: Workflow['execute'],
-  execute: NonNullable<ExecAutofixResponse['execute']>,
-): Workflow['execute'] {
-  if (execute.shellScript?.trim()) {
-    return {
-      ...base,
-      shellScript: execute.shellScript.trim(),
-      executable: undefined,
-      args: undefined,
-      command: undefined,
-    };
-  }
-
-  if (execute.executable?.trim()) {
-    return {
-      ...base,
-      executable: execute.executable.trim(),
-      args: execute.args ?? [],
-      shellScript: undefined,
-      command: undefined,
-    };
-  }
-
-  throw new Error('Auto-fix response did not include a valid execution config');
 }
 
 /** Fire a system notification if the platform supports it. */
@@ -380,6 +318,13 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   // Track the currently running executor so exec:cancel works regardless of mode
   let activeExecutor: import('../executor/IExecutor.js').IExecutor | null = null;
   let activeRunId: string | null = null;
+  // True while a run is being prepared (tool check or repair), before an executor exists.
+  let preparingRun = false;
+  const toolDoctor = createToolDoctor({
+    nativeInstall: new NativeInstallManager(),
+    managedTools: managedToolStore(),
+    pythonTools: pythonToolInstaller(),
+  });
   let activeFolderRunner: FolderActionRunner | null = null;
   let activeFolderRunId: string | null = null;
 
@@ -387,49 +332,6 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   ipcMain.handle(IPCChannel.APP_GET_PATH, (_event, name: string): string => {
     return app.getPath(name as Parameters<typeof app.getPath>[0]);
   });
-
-  ipcMain.handle(IPCChannel.VOICE_HEALTH, async (): Promise<VoiceHealthResponse> => {
-    return voiceService.checkHealth();
-  });
-
-  ipcMain.handle(
-    IPCChannel.VOICE_TRANSCRIBE,
-    async (_event, req: VoiceTranscribeRequest): Promise<VoiceTranscribeResponse> => {
-      try { return { ok: true, jobId: await voiceService.transcribe(req) }; }
-      catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
-    },
-  );
-
-  ipcMain.handle(
-    IPCChannel.VOICE_TRANSCRIPTION_GET,
-    async (_event, req: VoiceTranscriptionGetRequest): Promise<VoiceTranscriptionGetResponse> => {
-      try { return { ok: true, job: await voiceService.getTranscription(req.jobId) }; }
-      catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
-    },
-  );
-
-  ipcMain.handle(
-    IPCChannel.VOICE_TRANSCRIPTION_CANCEL,
-    async (_event, req: VoiceTranscriptionCancelRequest): Promise<void> => voiceService.cancelTranscription(req.jobId),
-  );
-
-  ipcMain.handle(
-    IPCChannel.VOICE_TRANSCRIPTION_EXPORT,
-    async (_event, req: VoiceTranscriptionExportRequest): Promise<VoiceTranscriptionExportResponse> => {
-      try {
-        const result = await dialog.showSaveDialog({
-          title: 'Export transcript',
-          defaultPath: `transcript.${req.format}`,
-          filters: [{ name: req.format.toUpperCase(), extensions: [req.format] }],
-        });
-        if (result.canceled || !result.filePath) return { ok: true, canceled: true };
-        await fs.promises.writeFile(result.filePath, serializeTranscript(req), 'utf8');
-        return { ok: true, filePath: result.filePath };
-      } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : String(error) };
-      }
-    },
-  );
 
   // ── docker:health ──────────────────────────────────────────────────────
   ipcMain.handle(IPCChannel.DOCKER_HEALTH, async (): Promise<DockerHealthResponse> => {
@@ -568,19 +470,67 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   // ── exec:schema-run ────────────────────────────────────────────────────
   // High-level execution: receives workflow + inputs, builds command,
   // routes to the right executor (Docker or Native), streams logs.
+  // ── exec:preview ───────────────────────────────────────────────────────
+  // What a run would do, resolved by main exactly as EXEC_SCHEMA_RUN resolves
+  // it: shown under the job's button as "Details" before the person clicks.
+  ipcMain.handle(
+    IPCChannel.EXEC_PREVIEW,
+    async (event, req: ExecSchemaRunRequest): Promise<ExecPreviewResponse> => {
+      assertMainFrameSender(event, getWindow());
+      try {
+        schemaValidator.validate(cloneJson({
+          projectId: req.projectId ?? 'adhoc', projectName: req.workflow.name, description: '',
+          version: '1.0.0', dockerImage: req.dockerImage ?? '', workflows: [req.workflow],
+        }));
+        const resolved = resolveExecution(req.workflow, req.inputs);
+        const reads = resolved.inputBindings.flatMap((binding) => binding.sourcePaths);
+        const writes = req.outputDir ? [req.outputDir] : [];
+        return {
+          ok: true,
+          command: resolved.preview || describeExecution(req.workflow),
+          reads,
+          writes,
+          summary: summarizeRunPaths(reads, writes) ?? undefined,
+          needsConfirm: schemaValidator.findDangerousWorkflowIds({ workflows: [req.workflow] }).includes(req.workflow.id),
+        };
+      } catch (err: unknown) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  );
+
   ipcMain.handle(
     IPCChannel.EXEC_SCHEMA_RUN,
     async (event, req: ExecSchemaRunRequest): Promise<ExecRunResponse> => {
       assertMainFrameSender(event, getWindow());
       const win = getWindow();
       const startedAt = Date.now();
-      if (activeExecutor) {
+      if (activeExecutor || preparingRun) {
         return {
           ok: false,
           error: `A run is already in progress${activeRunId ? ` (${activeRunId})` : ''}.`,
         };
       }
       const runId = randomUUID();
+
+      // Self-healing: if the tool stopped working (for example a shared library
+      // changed under it), put it back with the recipe that installed it, before
+      // anything else. The repair never uses a command from the renderer.
+      if (req.projectId) {
+        const doctorMeta = projectManager.getMeta(req.projectId);
+        if (doctorMeta) {
+          preparingRun = true;
+          try {
+            const toolName = projectManager.getSchema(doctorMeta.projectId)?.projectName || doctorMeta.repo;
+            const health = await toolDoctor.ensureHealthy(doctorMeta, toolName, (notice) => {
+              win?.webContents.send(IPCChannel.TOOL_REPAIR_PROGRESS, { projectId: doctorMeta.projectId, ...notice });
+            });
+            if (!health.ok) return { ok: false, error: health.error };
+          } finally {
+            preparingRun = false;
+          }
+        }
+      }
 
       const sendLog = (stream: 'stdout' | 'stderr' | 'system', line: string) => {
         const event: ExecLogEvent = { runId, stream, line, timestamp: Date.now() };
@@ -647,13 +597,20 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
       // explicit per-run confirmation in a native dialog — warnings alone are
       // not a security boundary.
       const dangerousIds = schemaValidator.findDangerousWorkflowIds({ workflows: [req.workflow] });
-      // Native execution is a host-code execution boundary. Every native
-      // workflow requires an explicit main-process confirmation, including
-      // workflows that do not match the shell-danger heuristic.
-      // Host paths are renderer-controlled values, including drag/drop paths.
-      // A single per-run native dialog is the capability grant; no path is
-      // copied or mounted until the user accepts it.
-      if (requiresExecutionConsent(executor.name, dangerousIds.includes(req.workflow.id), selectedPaths)) {
+      // When the renderer's workflow differs from the stored one (for example
+      // after an automatic fix), the confirmation says so.
+      let workflowChangedFromStored = false;
+      if (req.projectId) {
+        try {
+          const stored = projectManager.getSchema(req.projectId)?.workflows.find((w) => w.id === req.workflow.id);
+          if (stored) workflowChangedFromStored = JSON.stringify(stored.execute) !== JSON.stringify(req.workflow.execute);
+        } catch { /* stored schema unavailable: skip the comparison */ }
+      }
+      // The person's click on the job's own button (with the exact command and
+      // paths one click away under its Details, see EXEC_PREVIEW) is the
+      // consent for an ordinary run. Only workflows that match the powerful-
+      // shell heuristic still need a separate main-process confirmation.
+      if (dangerousIds.includes(req.workflow.id)) {
         const winForDialog = getWindow();
         if (!winForDialog || winForDialog.isDestroyed()) {
           activeExecutor = null;
@@ -666,11 +623,21 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
             workflowName: req.workflow.name,
             command: builtCommand,
             pathLines: selectedPathLines,
-          }, (window, options) => dialog.showMessageBox(window, options));
+            supportTier: req.projectId ? projectManager.getMeta(req.projectId)?.supportTier : undefined,
+            dangerous: dangerousIds.includes(req.workflow.id),
+            changed: workflowChangedFromStored,
+          }, (window, options) => showConsentSheet(window, {
+            title: options.title ?? '',
+            message: options.message,
+            detail: options.detail ?? '',
+            buttons: options.buttons ?? ['Continue', 'Cancel'],
+            cancelId: options.cancelId ?? 1,
+            warning: options.type === 'warning',
+          }));
           if (!confirmed) {
             activeExecutor = null;
             activeRunId = null;
-            return { ok: false, error: 'Run canceled.' };
+            return { ok: false, canceled: true, error: 'Run canceled.' };
           }
         } catch (error: unknown) {
           activeExecutor = null;
@@ -741,6 +708,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
               success: result.exitCode === 0,
               exitCode: result.exitCode,
               outputFiles: result.outputFiles,
+              inputs: req.inputs as RunRecord['inputs'],
             });
           }
         } catch (err: unknown) {
@@ -766,6 +734,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
               exitCode: -1,
               outputFiles: [],
               error: msg,
+              inputs: req.inputs as RunRecord['inputs'],
             });
           }
         } finally {
@@ -899,101 +868,29 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
 
       try {
         const llm = makeLLMClient(config) as LLMClient | OpenAIClient;
-
-        // Turn 1: classify the error (small call, 256 tokens)
-        let diagnosis: { errorClass: string; shortReason: string; relevantLine?: string | null } | undefined;
-        try {
-          const diagnoseText = await llm.rawComplete(buildDiagnosePrompt(req.errorOutput, req.failedCommand), TOKEN_LIMITS.diagnosis);
-          const ds = diagnoseText.replace(/^```json\s*/m, '').replace(/```\s*$/m, '').trim();
-          const df = ds.indexOf('{'); const dl = ds.lastIndexOf('}');
-          if (df !== -1 && dl !== -1) {
-            const dp = JSON.parse(ds.slice(df, dl + 1)) as { errorClass: string; shortReason: string; relevantLine?: string | null };
-            if (dp.errorClass && dp.shortReason) diagnosis = dp;
-          }
-        } catch {
-          // Diagnosis is best-effort; continue without it
-        }
-
-        // Turn 2: fix the command, with diagnosis context and actual input values
-        const prompt = buildFixCommandPrompt(
-          req.workflow,
-          req.failedCommand,
-          req.errorOutput,
-          req.inputValues,
-          diagnosis,
-        );
-        const text = await llm.rawComplete(prompt);
-
-        // Strip markdown fences if present, then extract the JSON object
-        const stripped = text.replace(/^```json\s*/m, '').replace(/```\s*$/m, '').trim();
-        const firstBrace = stripped.indexOf('{');
-        const lastBrace = stripped.lastIndexOf('}');
-        if (firstBrace === -1 || lastBrace === -1) {
-          return { ok: false, error: 'Auto-fix: LLM returned no JSON object. Try again or check your API key.' };
-        }
-
-        let parsed: { execute?: ExecAutofixResponse['execute']; explanation?: string };
-        try {
-          parsed = JSON.parse(stripped.slice(firstBrace, lastBrace + 1)) as { execute?: ExecAutofixResponse['execute']; explanation?: string };
-        } catch (parseErr) {
-          const parseMsg = parseErr instanceof Error ? parseErr.message : String(parseErr);
-          return { ok: false, error: `Auto-fix: could not parse LLM response (${parseMsg}). The model may have returned malformed JSON.` };
-        }
-
-        if (!parsed.execute || !parsed.explanation) {
-          return { ok: false, error: 'Auto-fix: LLM response was missing the execution config or explanation.' };
-        }
-
-        const updatedWorkflow: Workflow = {
-          ...req.workflow,
-          execute: buildUpdatedExecute(req.workflow.execute, parsed.execute),
-        };
-
-        // Validate that user-text placeholders from the original template are preserved.
-        // The LLM sometimes replaces {output_filename} with the literal value used in the
-        // failed run (e.g. "merged.pdf"), which permanently breaks the template for future runs.
-        const originalCmd = describeExecution(req.workflow);
-        const fixedCmd = describeExecution(updatedWorkflow);
-        const droppedPlaceholders = (req.workflow.steps ?? [])
-          .filter((s) => s.type !== 'file_input' && s.type !== 'directory_input')
-          .map((s) => s.id)
-          .filter((id) => originalCmd.includes(`{${id}}`) && !fixedCmd.includes(`{${id}}`));
-        if (droppedPlaceholders.length > 0) {
-          return {
-            ok: false,
-            error: `Auto-fix dropped required input placeholder(s): {${droppedPlaceholders.join('}, {')}}.  The AI hardcoded a literal value instead of keeping the variable. Please try again.`,
-          };
-        }
-
-        const warnings = validateSchemaWarnings({
-          projectId: 'autofix',
-          projectName: 'Auto-fix',
-          description: 'Validation wrapper',
-          version: '1.0.0',
-          dockerImage: req.workflow.id,
-          workflows: [updatedWorkflow],
+        const result = await repairWorkflow(llm, {
+          workflow: req.workflow,
+          failedCommand: req.failedCommand,
+          errorOutput: req.errorOutput,
+          inputValues: req.inputValues,
         });
-        if (warnings.length > 0) {
-          return { ok: false, error: `Auto-fix produced an invalid workflow: ${warnings.join('; ')}` };
+        if (!result.ok || !result.execute) {
+          return { ok: false, error: result.error ?? 'Auto-fix failed.' };
         }
 
         errorLogger.logAutofix({
           workflowId: req.workflow.id,
           ok: true,
-          errorClass: diagnosis?.errorClass,
-          shortReason: diagnosis?.shortReason,
-          explanation: parsed.explanation,
+          errorClass: result.diagnosis?.errorClass,
+          shortReason: result.diagnosis?.shortReason,
+          explanation: result.explanation,
         });
 
         return {
           ok: true,
-          execute: {
-            executable: updatedWorkflow.execute.executable,
-            args: updatedWorkflow.execute.args,
-            shellScript: updatedWorkflow.execute.shellScript,
-          },
-          explanation: parsed.explanation,
-          diagnosis: diagnosis ? { errorClass: diagnosis.errorClass, shortReason: diagnosis.shortReason } : undefined,
+          execute: result.execute,
+          explanation: result.explanation,
+          diagnosis: result.diagnosis,
         };
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1022,6 +919,26 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     },
   );
 
+  // ── schema:saveFixedJob ────────────────────────────────────────────────
+  // Keeps a fix that worked: replaces one existing job's command in the
+  // project's saved setup. Re-validated here; the renderer's job is not trusted.
+  ipcMain.handle(
+    IPCChannel.SCHEMA_SAVE_FIXED_JOB,
+    async (event, req: SchemaSaveFixedJobRequest): Promise<SchemaSaveResponse> => {
+      assertMainFrameSender(event, getWindow());
+      try {
+        if (!req || typeof req.projectId !== 'string') return { ok: false, saved: false, error: 'Missing project.' };
+        const stored = projectManager.getSchema(req.projectId);
+        if (!stored) return { ok: false, saved: false, error: 'This tool has no saved setup.' };
+        const result = applyFixedJob(stored, req.workflowId, req.execute, schemaValidator);
+        if (!result.ok) return { ok: false, saved: false, error: result.error };
+        return { ok: true, saved: projectManager.saveSchema(req.projectId, result.schema) };
+      } catch (err: unknown) {
+        return { ok: false, saved: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  );
+
   // ── github:search ──────────────────────────────────────────────────────
   ipcMain.handle(
     IPCChannel.GITHUB_SEARCH,
@@ -1033,7 +950,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   // ── project:install ────────────────────────────────────────────────────
   ipcMain.handle(
     IPCChannel.PROJECT_INSTALL,
-    async (_event, req: ProjectInstallRequest): Promise<ProjectInstallResponse> => {
+    async (event, req: ProjectInstallRequest): Promise<ProjectInstallResponse> => {
       const win = getWindow();
 
       const sendProgress = (event: InstallProgressEvent) => {
@@ -1050,6 +967,11 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
           req.searchResult,
           llmClient,
           sendProgress,
+          {
+            intent: typeof req.intent === 'string' ? req.intent : undefined,
+            // Sample runs are sealed (no network, temp folders only), so setup
+            // tries them without asking; see ProjectManager confirmIfSandboxed.
+          },
         );
 
         notify(

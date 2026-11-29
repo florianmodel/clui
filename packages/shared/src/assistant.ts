@@ -81,6 +81,7 @@ export interface CreationsAPI {
   showInFolder: (req: { id: string }) => Promise<{ ok: boolean; error?: string }>;
   /** Moves the item to the Trash. */
   remove: (req: { id: string }) => Promise<{ ok: boolean; error?: string }>;
+  rename: (req: { id: string; title: string }) => Promise<{ ok: boolean; error?: string; creation?: Creation }>;
 }
 
 export interface AssistantAPI {

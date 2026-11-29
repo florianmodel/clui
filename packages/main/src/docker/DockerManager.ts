@@ -31,6 +31,8 @@ export interface ExecutionResult {
   /** Full stderr from the container (all chunks joined) */
   stderr: string;
   error?: string;
+  /** Set when a sandbox was requested: whether it was actually applied. */
+  sandboxed?: boolean;
 }
 
 export type LogCallback = (stream: 'stdout' | 'stderr' | 'system', line: string) => void;

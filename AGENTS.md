@@ -10,18 +10,24 @@
 
 - Schemas from any source (LLM, registry, renderer) are **untrusted input**. New ingestion paths must run `SchemaValidator.validate()` + `findDangerousWorkflowIds()` before persisting; execution paths must re-validate.
 - Step ids must satisfy `STEP_ID_PATTERN`; anything derived from a renderer-supplied project id must go through a prefix-checked path helper (`resolveProjectDataPath`, `getProjectDir`, …) — never raw `path.join` with user input.
-- API keys are encrypted at rest by `config/SecretVault.ts`: the OS credential store (safeStorage) on Windows, Linux, and Developer-ID-signed Mac builds; a local AES-256-GCM key file (`secret.key`, 0600) on Mac builds that are unpackaged or not Developer-ID signed, because macOS asks for the login password on every launch for such apps. Do not move signed builds to the local key, and do not add Keychain reads to startup paths. Source-build tokens (`BuildSettingsStore`) stay on safeStorage and fail closed.
+- API keys are encrypted at rest by `config/SecretVault.ts`: the OS credential store (safeStorage) on Windows, Linux, and Developer-ID-signed Mac builds; a local AES-256-GCM key file (`secret.key`, 0600) on Mac builds that are unpackaged or not Developer-ID signed, because macOS asks for the login password on every launch for such apps. Do not move signed builds to the local key, and do not add Keychain reads to startup paths.
 - API keys never cross the IPC boundary in plaintext — add new secret fields to `SECRET_CONFIG_FIELDS` in `config/llm-config.ts` (drives both encryption and masking).
 - LLM providers: Anthropic, OpenAI, OpenRouter (`OpenAIClient.forOpenRouter`). Endpoint URLs are main-owned constants; the only renderer-supplied routing value is the OpenRouter model slug, validated by `OPENROUTER_MODEL_PATTERN`.
 - Security-sensitive IPC (Docker build, execution, cancellation, and file operations) must verify the current window's top-level main frame; guest frames and stale windows are rejected.
 - `EXEC_RUN` and `FILE_COPY` are legacy escape hatches and must remain disabled. Schema execution is the only execution boundary.
-- Every native schema run and every schema run with renderer-selected host paths requires one main-process consent dialog showing the complete resolved command plus separate read/write paths. Re-check the sender after the async dialog and clear active state on cancellation or errors before any copy, mount, or spawn.
+- Run consent (owner decision, 2026-11-30: one click, no separate modal): clicking a job's own button in the main window is the consent for an ordinary run. Under that button the renderer shows `EXEC_PREVIEW` — main's resolution of the exact command plus read/write paths, the same resolution `EXEC_SCHEMA_RUN` uses — behind a quiet "Details". Workflows matching `findDangerousWorkflowIds` still require the main-owned consent sheet (`ipc/ConsentSheet.ts`: scripts off, deny-all CSP, own session, escaped content, fixed buttons). Trade-off: a compromised renderer could start an ordinary (non-dangerous, validated) run without a click; renderer isolation (contextIsolation, sandbox, CSP, main-frame checks) is what protects that. Re-check the sender, clear active state on cancellation or errors before any copy, mount, or spawn. Runs write into a private folder; only their new files are copied to the chosen folder, never overwriting (`executor/output-delivery.ts`).
+- Self-healing paths stay inside the same boundaries:
+  - **Setup test runs.** `projects/SmokeTester.ts` tries each newly set-up or re-made job once on a sample file (`projects/SampleFiles.ts`), without asking, but only inside the macOS sandbox (no network, writes only to its own temp folders, `HOME`/`TMPDIR` redirected; `executor/sandbox-profile.ts`). Where the sandbox is unavailable, jobs stay untested.
+  - **Repaired jobs.** They come from `analyzer/WorkflowRepair.ts` and must pass `SchemaValidator.validate` + `findDangerousWorkflowIds` before they are tested, saved or run.
+  - **Saved fixes.** A fixed job saved from the renderer (`SCHEMA_SAVE_FIXED_JOB`) replaces only `execute` of an existing job and is re-validated (`projects/FixedJob.ts`).
+  - **Tool repair.** `projects/ToolDoctor.ts` reinstalls only through the tool's original main-owned recipe; it never runs commands from the renderer or the LLM.
+  - **General fixes only.** No fix may special-case a tool or file format by name.
 - Renderer event subscriptions always return cleanup functions and effects use them (see `useIPC.ts`).
 - Voice assistant (`packages/main/src/assistant/`, `ipc/assistant-handlers.ts`): the OpenRouter key, system prompt, and conversation history stay in the main process; the renderer sends microphone audio and gets text plus speech back. Renderer requests go through `parseTurnRequest`; model replies go through `parseAssistantReply` (known fields only, bounded strings). A plan never runs anything on the computer: a "tool" plan only pre-fills the existing find-and-install flow, and a "build" plan only writes one web page (below). A spoken "yes" counts only for a plan shown on an earlier turn.
 - Made pages (`packages/main/src/creations/`, "Made for you"): `ASSISTANT_BUILD` takes a session id only — the description comes from the main-owned conversation, and only a "build" plan that conversation already showed can be built. The model's page is untrusted: it goes through `prepareCreationPage` (one complete document, size cap, `CREATION_CSP` placed ahead of all model content — inline code only, no network, no form posts) before `CreationStore` writes it to `<userData>/creations/<uuid>/`. Open, show, and remove take an id checked against `CREATION_ID_PATTERN`; paths are never accepted from the renderer. Do not loosen `CREATION_CSP` or load made pages inside the app window without a sandbox.
 - The permission handler stays deny-by-default. The single exception is `isMicrophoneRequestFromApp`: audio only, the app window's main frame only. Do not widen it to video, screen capture, sub-frames, or embedded web views.
 - Managed tools (`packages/main/src/tools/`): every download is pinned in `ManagedToolRegistry` (exact URL, size, SHA-256) — never resolve "latest", never accept a URL, version, or hash from the renderer. Archives are never unpacked to disk; only the one matching binary is written, to a path built from main-owned constants. A file reaches its final path only after checksum and executable-format checks pass. Python tools are installed only through the pinned `uv` (`PythonToolInstaller`) at an exact package version, with every uv directory under `<userData>/tools/_uv`, managed Python only, and an allowlisted environment; their dependencies are resolved by uv and are not individually pinned. Runs of managed tools still go through the native consent dialog.
-- Adversarial-input regression tests live beside the guards: `SchemaValidator.security.test.ts`, `binding-guard.test.ts`, `HistoryStore.security.test.ts`, `tools/__tests__/ManagedToolStore.security.test.ts`, `tools/__tests__/PythonToolInstaller.test.ts`, `assistant/__tests__/VoiceAssistant.security.test.ts`, `creations/__tests__/CreationStore.security.test.ts`, `config/__tests__/SecretVault.security.test.ts`. Add matching tests for any new guard.
+- Adversarial-input regression tests live beside the guards: `SchemaValidator.security.test.ts`, `binding-guard.test.ts`, `HistoryStore.security.test.ts`, `tools/__tests__/ManagedToolStore.security.test.ts`, `tools/__tests__/PythonToolInstaller.test.ts`, `assistant/__tests__/VoiceAssistant.security.test.ts`, `creations/__tests__/CreationStore.security.test.ts`, `config/__tests__/SecretVault.security.test.ts`, `ipc/ConsentSheet.test.ts`. Add matching tests for any new guard.
 
 ## Verify by change
 
@@ -98,7 +104,6 @@ clui/                              # repo root (also Electron app root — "main
 │   │       │   ├── ToolArchive.ts          # In-memory single-binary extraction + Mach-O/ELF check
 │   │       │   ├── ManagedToolStore.ts     # <userData>/tools/<name>/<version>/<binary>, atomic install, cancel
 │   │       │   └── PythonToolInstaller.ts  # Python tools via the pinned uv, isolated under <userData>/tools/_uv
-│   │       ├── voice/VoiceServiceClient.ts   # Loopback-only local transcription service client
 │   │       └── web/
 │   │           ├── WebAppDetector.ts     # package.json heuristics → WebAppDefinition
 │   │           └── WebAppRuntime.ts      # npm ci/install + dev-server lifecycle (consent required upstream)
@@ -107,12 +112,13 @@ clui/                              # repo root (also Electron app root — "main
 │   │   │   ├── App.tsx            # Classic two-panel layout + onboarding/settings wiring
 │   │   │   ├── electron.d.ts      # window.electronAPI types
 │   │   │   ├── components/
-│   │   │   │   ├── SimpleMode/    # Default UX: MiniSidebar + screens/
+│   │   │   │   ├── SimpleMode/    # Default UX: Sidebar + screens/
 │   │   │   │   │   ├── SimpleApp.tsx         # Screen state machine (sequenced navigation)
-│   │   │   │   │   ├── components/           # MiniSidebar, SimpleSettings, SupportBadge…
-│   │   │   │   │   └── screens/              # Welcome, Discovery, Installing, Compatibility,
-│   │   │   │   │                             # WebApp, Transcription, GuidedForm, ResultScreen,
-│   │   │   │   │                             # Finder*, Setup
+│   │   │   │   │   ├── things.ts             # "Your things" list model (jobs, made pages)
+│   │   │   │   │   ├── components/           # Sidebar, SimpleSettings, ConnectAIDialog, VoiceOrb…
+│   │   │   │   │   └── screens/              # Home, Assistant, Discovery, Installing, Compatibility,
+│   │   │   │   │                             # WebApp, GuidedForm, ResultScreen, Finder*
+│   │   │   │   ├── ui/            # Shared primitives (Button, Dialog, Disclosure, LogBox, …) + ui.css
 │   │   │   │   ├── DynamicGUI/    # Schema-driven classic UI (WorkflowPanel, StepRenderer, inputs/)
 │   │   │   │   ├── ProjectBrowser/, SchemaReview/, AnalysisProgress/, Settings/, Onboarding/, Setup/
 │   │   │   │   └── common/        # Shared small components
@@ -197,7 +203,7 @@ npm run build -w packages/main
 Security model — these invariants were established in a full security review and must be preserved:
 
 - **Window:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`. Deny-by-default `setPermissionRequestHandler` on both the main window and embedded web views. All Node/Electron APIs accessed exclusively via `contextBridge` in preload.
-- **Execution IPC:** The main process accepts only top-level main-frame requests for security-sensitive channels. Legacy low-level `EXEC_RUN` and unmanaged `FILE_COPY` are disabled. Schema execution requires explicit consent for native execution or any renderer-selected host path, with the sender revalidated after the dialog and before executor work.
+- **Execution IPC:** The main process accepts only top-level main-frame requests for security-sensitive channels. Legacy low-level `EXEC_RUN` and unmanaged `FILE_COPY` are disabled. Schema execution: an ordinary run starts from the job's own button (exact command under Details via `EXEC_PREVIEW`); powerful-shell workflows need the main-owned consent sheet, with the sender revalidated after it and before executor work.
 - **Untrusted schemas:** Anything that becomes a command — LLM output, registry templates, renderer-supplied workflows — is treated as hostile input. `SchemaValidator.validate()` enforces structure and step-id charset (`STEP_ID_PATTERN`: `[A-Za-z0-9_-]{1,64}`); `findDangerousWorkflowIds()` blocks persistence of dangerous shell constructs; `EXEC_SCHEMA_RUN` re-validates at the execution boundary and requires an explicit native-dialog confirmation before running risky workflows.
 - **Path safety:** Every path derived from a renderer-supplied id goes through prefix-checked helpers (`resolveProjectDataPath`, `ProjectManager.getProjectDir`, `HistoryStore.historyPath`, `InstallStateStore.pathFor`, `ProjectCloner.assertInsideProjectsDir`). Step ids reaching executors are re-checked by `executor/binding-guard.ts`. Docker build paths from the renderer are confined by `resolveBuildPath`.
 - **Secrets:** API keys are encrypted at rest (`encryptedSecrets` bundle; safeStorage, or a local key file on Mac builds without a Developer ID signature — see `SecretVault`) and **never returned over IPC** — `CONFIG_GET` masks them; the renderer only sees previews/booleans.
@@ -241,10 +247,6 @@ The UI schema (see `shared/ui-schema.ts`) is the central contract. The analyzer 
 ```bash
 npm test -w packages/main   # vitest; adversarial-input security tests live beside the guards
 ```
-
-## Windows export and source builds
-
-Keep export and source-build IPC on their existing boundaries. Use static artifact verification and the main-process checks for source-build credentials. Run `npm test -w packages/main` and `npm test -w packages/renderer` for changes across the IPC contract. See [Windows source builds](docs/windows-builds.md) for setup and [implementation history](docs/implementation-history.md) for the original rollout.
 
 ## Shared skill routing
 

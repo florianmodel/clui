@@ -23,6 +23,13 @@ export interface ValidationRule {
   message?: string;  // Human-readable error message
 }
 
+export interface NumberScale {
+  percent?: boolean;
+  reversed?: boolean;
+  lowLabel?: string;
+  highLabel?: string;
+}
+
 export interface Step {
   id: string;
   label: string;
@@ -40,6 +47,13 @@ export interface Step {
   min?: number;              // number
   max?: number;              // number
   step?: number;             // number (increment)
+  /**
+   * number with min and max: how to show the range to people. "percent" shows
+   * 0–100 % instead of the raw value; "reversed" when a lower raw value means
+   * more (ffmpeg's -crf: 18 is better quality than 28). The labels name the
+   * two ends in plain words ("Smaller file" … "Better quality").
+   */
+  scale?: NumberScale;
   validation?: ValidationRule;
 
   // Conditional visibility

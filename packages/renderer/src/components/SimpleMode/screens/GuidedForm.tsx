@@ -1,770 +1,457 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import type { UISchema, Step, ExecLogEvent, ExecCompleteEvent, ProjectMeta } from '@gui-bridge/shared';
+import { useState, useEffect, useRef } from 'react';
+import type { UISchema, Step, ExecLogEvent, ExecCompleteEvent } from '@gui-bridge/shared';
 import { buildCommand } from '@gui-bridge/shared';
-import { DragDropFile } from '../components/DragDropFile.js';
-import { SupportBadge } from '../../common/SupportBadge.js';
+import { BackButton, Button, Disclosure, Notice } from '../../ui/index.js';
+import { fileNoun } from '../components/DragDropFile.js';
+import { StepField } from './GuidedForm/StepField.js';
+import { RunDetails } from './GuidedForm/RunDetails.js';
+import { numberProblem, rangeView } from './GuidedForm/numberRange.js';
+import { jobTitle } from '../things.js';
+import { RunningPanel, LogDetails } from './GuidedForm/RunPanels.js';
+import { RecentRuns } from './GuidedForm/RecentRuns.js';
+import './GuidedForm/GuidedForm.css';
 
 interface Props {
   schema: UISchema;
   projectId: string;
+  /** Which job (workflow) to show; defaults to the first one. */
+  workflowId?: string;
   schemaSource?: string;
   initialValues?: Record<string, unknown>;
   contextHint?: {
     title: string;
     description: string;
   };
-  onResult: (outputFiles: string[], logs: ExecLogEvent[]) => void;
+  onResult: (outputFiles: string[], logs: ExecLogEvent[], values: Record<string, unknown>, outputDir: string) => void;
   onBack: () => void;
+  /** Called when an AI action fails because no key is set. */
+  onNeedKey: () => void;
+  /** Called when a run starts (true) or ends (false). */
+  onRunningChange?: (running: boolean) => void;
 }
 
+type Workflow = UISchema['workflows'][number];
 type RunState = 'idle' | 'running' | 'error';
-type FixedExecute = Pick<UISchema['workflows'][number]['execute'], 'executable' | 'args' | 'shellScript'>;
 
-function initValues(workflow: UISchema['workflows'][number], initialValues?: Record<string, unknown>): Record<string, unknown> {
+/** How long Stop waits for the run to confirm before giving the form back. */
+const STOP_CONFIRM_MS = 8000;
+type FixedExecute = Pick<Workflow['execute'], 'executable' | 'args' | 'shellScript'>;
+
+/** Automatic fixes tried per visit to this screen, so a stubborn failure cannot loop. */
+const MAX_AUTO_FIXES = 2;
+
+const KEY_ERROR = /api key|key (is )?(missing|not set)|add one in settings|no key/i;
+
+function initValues(workflow: Workflow, initialValues?: Record<string, unknown>): Record<string, unknown> {
   const values: Record<string, unknown> = {};
   for (const step of workflow.steps ?? []) {
-    if (step.default !== undefined) {
-      values[step.id] = step.default;
-    }
+    if (step.default !== undefined) values[step.id] = step.default;
   }
-  return {
-    ...values,
-    ...(initialValues ?? {}),
-  };
+  return { ...values, ...(initialValues ?? {}) };
 }
 
-export function GuidedForm({ schema, projectId, schemaSource, initialValues, contextHint, onResult, onBack }: Props) {
-  const workflow = schema.workflows[0]; // Simple mode always uses the first workflow
-  // Show all non-advanced steps, plus any required steps even if marked advanced
-  // (required advanced steps would otherwise be silently skipped, leaving placeholders empty)
-  const visibleSteps = (workflow.steps ?? []).filter((s) => !s.advanced || s.required);
+function isFileStep(step: Step): boolean {
+  return step.type === 'file_input' || step.type === 'directory_input';
+}
 
-  const [stepIndex, setStepIndex] = useState(0);
+function hasValue(step: Step, val: unknown): boolean {
+  if (isFileStep(step)) return Array.isArray(val) ? val.length > 0 : !!val;
+  return val !== undefined && val !== null && val !== '';
+}
+
+function applyFix(wf: Workflow, execute: FixedExecute): Workflow {
+  if (execute.shellScript?.trim()) {
+    return { ...wf, execute: { ...wf.execute, shellScript: execute.shellScript.trim(), executable: undefined, args: undefined, command: undefined } };
+  }
+  return { ...wf, execute: { ...wf.execute, executable: execute.executable?.trim(), args: execute.args ?? [], shellScript: undefined, command: undefined } };
+}
+
+export function GuidedForm({ schema, projectId, workflowId, initialValues, contextHint, onResult, onBack, onNeedKey, onRunningChange }: Props) {
+  const workflow = schema.workflows.find((w) => w.id === workflowId) ?? schema.workflows[0];
+
   const [values, setValues] = useState<Record<string, unknown>>(() => initValues(workflow, initialValues));
-  const [direction, setDirection] = useState<'forward' | 'back'>('forward');
-  const [animating, setAnimating] = useState(false);
+  const [currentWorkflow, setCurrentWorkflow] = useState(workflow);
   const [runState, setRunState] = useState<RunState>('idle');
   const [runError, setRunError] = useState('');
   const [logs, setLogs] = useState<ExecLogEvent[]>([]);
-  const [showErrorLogs, setShowErrorLogs] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const [stopping, setStopping] = useState(false);
+  const [stopNotice, setStopNotice] = useState('');
   const [fixStatus, setFixStatus] = useState<'idle' | 'thinking' | 'done'>('idle');
   const [fixMsg, setFixMsg] = useState('');
-  const [currentWorkflow, setCurrentWorkflow] = useState(workflow);
-  const [projectMeta, setProjectMeta] = useState<ProjectMeta | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  // Status while CLUI repairs the tool itself before a run, and the failure text if that did not work.
+  const [repairMsg, setRepairMsg] = useState('');
+  const [repairFailed, setRepairFailed] = useState('');
+  const [aiReady, setAiReady] = useState(true);
+  const [fixedJob, setFixedJob] = useState(false);
+  const autoFixes = useRef(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const errorOutputRef = useRef('');
   const isRunningRef = useRef(false);
-  const activeRunIdRef = useRef<string | null>(null);
-  const trustConfirmedRef = useRef(false);
-  // Live run listeners, kept in refs so unmount mid-run can unsubscribe.
+  const stoppedRef = useRef(false);
   const cleanupLogRef = useRef<(() => void) | null>(null);
   const cleanupCompleteRef = useRef<(() => void) | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-      cleanupLogRef.current?.();
-      cleanupCompleteRef.current?.();
-    };
+  const stopTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const formRef = useRef<HTMLDivElement>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
+  const prevRunState = useRef<RunState>('idle');
+  const onRunningChangeRef = useRef(onRunningChange);
+  onRunningChangeRef.current = onRunningChange;
+
+  useEffect(() => window.electronAPI.on.toolRepair((event) => {
+    if (event.projectId !== projectId) return;
+    if (event.state === 'repairing') { setRepairMsg(event.message); setRepairFailed(''); }
+    else if (event.state === 'repaired') setRepairMsg('');
+    else { setRepairMsg(''); setRepairFailed(event.message); }
+  }), [projectId]);
+
+  // Leaving while a run is active stops it; nothing keeps running unseen.
+  useEffect(() => () => {
+    if (timerRef.current) clearInterval(timerRef.current);
+    if (stopTimeoutRef.current) clearTimeout(stopTimeoutRef.current);
+    if (isRunningRef.current) {
+      void window.electronAPI.exec.cancel().catch(() => undefined);
+      onRunningChangeRef.current?.(false);
+    }
+    cleanupLogRef.current?.();
+    cleanupCompleteRef.current?.();
   }, []);
 
-  const currentStep = visibleSteps[stepIndex];
-  const isLast = stepIndex === visibleSteps.length - 1;
-  const totalSteps = visibleSteps.length;
-
   useEffect(() => {
+    onRunningChangeRef.current?.(runState === 'running');
+    const prev = prevRunState.current;
+    prevRunState.current = runState;
+    if (prev === 'running' && runState !== 'running') {
+      // Back from the running panel: land on the error, or the primary button.
+      const target = runState === 'error' ? errorRef.current : formRef.current?.querySelector<HTMLElement>('button[type="submit"]');
+      target?.focus();
+    }
+  }, [runState]);
+
+  // Switching to another job resets the form; going back and forth inside
+  // the screen keeps what was typed.
+  const lastWorkflowId = useRef(workflow.id);
+  useEffect(() => {
+    if (lastWorkflowId.current === workflow.id) return;
+    lastWorkflowId.current = workflow.id;
     setValues(initValues(workflow, initialValues));
     setCurrentWorkflow(workflow);
-    setStepIndex(0);
+    setFixedJob(false);
+    autoFixes.current = 0;
+    setRunState('idle');
   }, [workflow, initialValues]);
 
+  const visible = (workflow.steps ?? []).filter((s) => {
+    if (!s.showIf) return true;
+    return String(values[s.showIf.stepId]) === String(s.showIf.equals);
+  });
+  const isPrimary = (s: Step) => s.required || (isFileStep(s) && !s.advanced);
+  const primarySteps = [...visible.filter((s) => isPrimary(s) && isFileStep(s)), ...visible.filter((s) => isPrimary(s) && !isFileStep(s))];
+  const moreSteps = visible.filter((s) => !isPrimary(s));
+
+  const missing = visible.find((s) => s.required && !hasValue(s, values[s.id]));
+  const badNumber = visible.find((s) => s.type === 'number' && !rangeView(s) && numberProblem(values[s.id], s));
+  const disabledReason = missing
+    ? isFileStep(missing)
+      ? missing.type === 'directory_input' ? 'Choose a folder to continue' : `Add ${fileNoun(missing.accept)} to continue`
+      : `Fill in “${jobTitle(missing.label)}” to continue`
+    : badNumber ? `Check “${jobTitle(badNumber.label)}” to continue` : null;
+
+  const title = jobTitle(workflow.name);
+
+  // "Tested on a sample file" when setup's sample run passed for this job.
+  const [tested, setTested] = useState(false);
   useEffect(() => {
-    void window.electronAPI.projects.get({ projectId }).then((result) => setProjectMeta(result.meta ?? null));
-  }, [projectId]);
+    let live = true;
+    setTested(false);
+    void window.electronAPI.projects.get({ projectId }).then((res) => {
+      const passed = res.meta?.verification?.checks.some((c) => c.id === `smoke:${workflow.id}` && c.status === 'passed');
+      if (live) setTested(!!passed);
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [projectId, workflow.id]);
 
-  // Focus text inputs on step change
-  useEffect(() => {
-    if (inputRef.current) {
-      setTimeout(() => inputRef.current?.focus(), 120);
-    }
-  }, [stepIndex]);
-
-  function goNext() {
-    if (animating) return;
-    if (isLast) { handleRun(); return; }
-    setDirection('forward');
-    setAnimating(true);
-    setTimeout(() => {
-      setStepIndex((i) => i + 1);
-      setAnimating(false);
-    }, 200);
+  function stopTimer() {
+    if (timerRef.current) clearInterval(timerRef.current);
+    timerRef.current = null;
   }
-
-  function goBack() {
-    if (animating || stepIndex === 0) return;
-    setDirection('back');
-    setAnimating(true);
-    setTimeout(() => {
-      setStepIndex((i) => i - 1);
-      setAnimating(false);
-    }, 200);
-  }
-
-  function setValue(stepId: string, val: unknown) {
-    setValues((prev) => ({ ...prev, [stepId]: val }));
-  }
-
-  function canAdvance(): boolean {
-    if (!currentStep) return false;
-    if (!currentStep.required) return true;
-    const val = values[currentStep.id];
-    if (currentStep.type === 'file_input') {
-      return Array.isArray(val) ? val.length > 0 : !!val;
-    }
-    return val !== undefined && val !== '' && val !== null;
-  }
-
-  function buildUpdatedWorkflow(
-    workflowToUpdate: typeof currentWorkflow,
-    execute: FixedExecute,
-  ): typeof currentWorkflow {
-    if (execute.shellScript?.trim()) {
-      return {
-        ...workflowToUpdate,
-        execute: {
-          ...workflowToUpdate.execute,
-          shellScript: execute.shellScript.trim(),
-          executable: undefined,
-          args: undefined,
-          command: undefined,
-        },
-      };
-    }
-
-    return {
-      ...workflowToUpdate,
-      execute: {
-        ...workflowToUpdate.execute,
-        executable: execute.executable?.trim(),
-        args: execute.args ?? [],
-        shellScript: undefined,
-        command: undefined,
-      },
-    };
+  function detach() {
+    cleanupLogRef.current?.();
+    cleanupCompleteRef.current?.();
+    cleanupLogRef.current = null;
+    cleanupCompleteRef.current = null;
+    isRunningRef.current = false;
+    if (stopTimeoutRef.current) clearTimeout(stopTimeoutRef.current);
+    stopTimeoutRef.current = null;
+    setStopping(false);
   }
 
   async function handleRun(wf = currentWorkflow) {
-    if (isRunningRef.current) return; // prevent double-invocation
-    if (!trustConfirmedRef.current) {
-      const project = await window.electronAPI.projects.get({ projectId });
-      const tier = project.meta?.supportTier ?? (schemaSource === 'registry' ? 'verified' : 'experimental');
-      if (tier === 'experimental' || tier === 'unsupported') {
-        const confirmation = await window.electronAPI.dialog.confirm({
-          title: tier === 'unsupported' ? 'This workflow needs attention' : 'Run an experimental workflow?',
-          message: project.meta?.supportReason ?? 'This interface was generated automatically and has not been fixture-tested by CLUI.',
-          detail: `CLUI will run “${wf.name}” ${project.meta?.executionMode === 'native' ? 'directly on your Mac' : 'inside its local container'}. Only continue with files you can replace or recover.`,
-          confirmLabel: tier === 'unsupported' ? 'Run anyway' : 'Run workflow',
-        });
-        if (!confirmation.confirmed) return;
-      }
-      trustConfirmedRef.current = true;
-    }
+    if (isRunningRef.current) return;
     isRunningRef.current = true;
+    stoppedRef.current = false;
     setRunState('running');
     setRunError('');
+    setFixMsg('');
+    setFixStatus('idle');
+    setAiReady(true);
+    setRepairFailed('');
+    setStopNotice('');
     setLogs([]);
     setElapsed(0);
-    // Don't reset errorOutputRef — accumulate across retries for better autofix context
+    // errorOutputRef accumulates across retries for better autofix context
 
     const startTime = Date.now();
     timerRef.current = setInterval(() => setElapsed(Math.floor((Date.now() - startTime) / 1000)), 500);
-
     const logsCollected: ExecLogEvent[] = [];
-
     let runId: string | null = null;
+    let outputDir = '';
 
-    const cleanupLog = window.electronAPI.on.log((event) => {
-      if (!runId || event.runId !== runId) return;
+    // Events can arrive before schemaRun resolves with the run id (a very fast
+    // failure); keep them and replay once the id is known.
+    const earlyLogs: ExecLogEvent[] = [];
+    const earlyComplete: ExecCompleteEvent[] = [];
+
+    const handleLog = (event: ExecLogEvent) => {
       logsCollected.push(event);
       setLogs((prev) => [...prev, event]);
-      if (event.stream === 'stderr' || event.stream === 'system') {
-        errorOutputRef.current += event.line + '\n';
-      }
-    });
-    cleanupLogRef.current = cleanupLog;
-
-    const cleanupComplete = window.electronAPI.on.complete((event: ExecCompleteEvent) => {
-      if (!runId || event.runId !== runId) return;
-      if (timerRef.current) clearInterval(timerRef.current);
-      cleanupLog();
-      cleanupComplete();
-      cleanupLogRef.current = null;
-      cleanupCompleteRef.current = null;
-      isRunningRef.current = false;
-      activeRunIdRef.current = null;
-
+      if (event.stream === 'stderr' || event.stream === 'system') errorOutputRef.current += event.line + '\n';
+    };
+    const handleComplete = (event: ExecCompleteEvent) => {
+      stopTimer();
+      detach();
+      setRepairMsg('');
       if (event.exitCode === 0) {
-        onResult(event.outputFiles, logsCollected);
+        keepFixedJob(wf);
+        onResult(event.outputFiles, logsCollected, values, outputDir);
+      } else if (stoppedRef.current) {
+        setRunState('idle'); // the person's own Stop is not an error
       } else {
         setRunState('error');
-        setRunError(event.error ?? `Process exited with code ${event.exitCode}`);
+        setRunError(event.error ?? 'The job stopped before it finished.');
       }
+    };
+
+    cleanupLogRef.current = window.electronAPI.on.log((event) => {
+      if (runId === null) { earlyLogs.push(event); return; }
+      if (event.runId === runId) handleLog(event);
+    });
+    cleanupCompleteRef.current = window.electronAPI.on.complete((event: ExecCompleteEvent) => {
+      if (runId === null) { earlyComplete.push(event); return; }
+      if (event.runId === runId) handleComplete(event);
     });
 
     try {
-      const desktopPath = await window.electronAPI.app.getDesktopPath();
+      outputDir = await window.electronAPI.app.getDesktopPath();
       const res = await window.electronAPI.exec.schemaRun({
         workflow: wf,
         dockerImage: schema.dockerImage,
         dockerfilePath: schema.dockerfilePath,
         inputs: values,
-        outputDir: desktopPath,
+        outputDir,
         projectId,
       });
-
       if (!res.ok || !res.runId) {
-        if (timerRef.current) clearInterval(timerRef.current);
-        cleanupLog();
-        cleanupComplete();
-        cleanupLogRef.current = null;
-        cleanupCompleteRef.current = null;
-        isRunningRef.current = false;
-        activeRunIdRef.current = null;
+        stopTimer();
+        detach();
+        setRepairMsg('');
+        if (res.canceled) { setRunState('idle'); return; }
         setRunState('error');
-        setRunError(res.error ?? 'Failed to start');
+        setRunError(res.error ?? 'The job could not start.');
         return;
       }
       runId = res.runId;
-      activeRunIdRef.current = res.runId;
-      // Success: wait for complete event (which will clear isRunningRef)
+      for (const e of earlyLogs) if (e.runId === runId) handleLog(e);
+      const done = earlyComplete.find((e) => e.runId === runId);
+      if (done) handleComplete(done);
     } catch (err) {
-      if (timerRef.current) clearInterval(timerRef.current);
-      cleanupLog();
-      cleanupComplete();
-      cleanupLogRef.current = null;
-      cleanupCompleteRef.current = null;
-      isRunningRef.current = false;
-      activeRunIdRef.current = null;
+      stopTimer();
+      detach();
       setRunState('error');
       setRunError(err instanceof Error ? err.message : String(err));
     }
   }
 
-  async function handleAutofix() {
+  /** A fix that worked sticks: the main process re-validates and saves it for next time. */
+  function keepFixedJob(wf: Workflow) {
+    if (JSON.stringify(wf.execute) === JSON.stringify(workflow.execute)) return;
+    void window.electronAPI.schema
+      .saveFixedJob({ projectId, workflowId: wf.id, execute: wf.execute })
+      .catch(() => undefined);
+  }
+
+  /** Ask the AI for a fix. The fixed job is only shown; the person runs it with "Try again". */
+  async function findFix(manual: boolean) {
     setFixStatus('thinking');
     setFixMsg('');
-
-    const res = await window.electronAPI.exec.autofix({
-      workflow: currentWorkflow,
-      failedCommand: buildCommand(currentWorkflow, values),
-      errorOutput: errorOutputRef.current,
-      inputValues: values,
-    });
-
-    if (!res.ok || !res.execute) {
+    try {
+      const cfg = await window.electronAPI.config.get();
+      const ready = cfg.hasApiKey || !!cfg.config.mockMode;
+      setAiReady(ready);
+      if (!ready) {
+        setFixStatus('idle');
+        if (manual) onNeedKey();
+        return;
+      }
+      const res = await window.electronAPI.exec.autofix({
+        workflow: currentWorkflow,
+        failedCommand: buildCommand(currentWorkflow, values),
+        errorOutput: errorOutputRef.current,
+        inputValues: values,
+      });
+      if (!res.ok || !res.execute) {
+        if (KEY_ERROR.test(res.error ?? '')) { setAiReady(false); setFixStatus('idle'); if (manual) onNeedKey(); return; }
+        setFixStatus('done');
+        setFixMsg("CLUI couldn't find a fix this time.");
+        return;
+      }
+      setCurrentWorkflow(applyFix(currentWorkflow, res.execute));
+      setFixedJob(true);
       setFixStatus('done');
-      setFixMsg(`Auto-fix failed: ${res.error ?? 'No suggestion returned.'}`);
-      return;
+      setFixMsg('CLUI changed how this runs. Try again.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (KEY_ERROR.test(msg)) { setAiReady(false); setFixStatus('idle'); if (manual) onNeedKey(); return; }
+      setFixStatus('done');
+      setFixMsg("CLUI couldn't find a fix this time.");
     }
-
-    // Apply the fix silently and re-run
-    const updatedWorkflow = buildUpdatedWorkflow(currentWorkflow, res.execute);
-    setCurrentWorkflow(updatedWorkflow);
-    setFixStatus('done');
-    setFixMsg('AI suggested a fix — retrying…');
-    await handleRun(updatedWorkflow);
   }
 
-  const handleRetry = useCallback(() => {
+  // A failed run (not the person's own Stop) starts a fix on its own when AI is connected.
+  useEffect(() => {
+    if (runState !== 'error' || fixStatus !== 'idle' || !aiReady || repairFailed || autoFixes.current >= MAX_AUTO_FIXES) return;
+    autoFixes.current += 1;
+    void findFix(false);
+    // findFix reads the current form state on purpose; it runs once per failure.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runState, fixStatus, aiReady, repairFailed]);
+
+  function backToForm() {
     setRunState('idle');
     setRunError('');
-    setShowErrorLogs(false);
-    setLogs([]);
-    setFixStatus('idle');
     setFixMsg('');
+    setStopNotice('');
     errorOutputRef.current = '';
-  }, []);
+  }
 
-  // Running overlay
+  function stop() {
+    if (stopping) return;
+    stoppedRef.current = true;
+    setStopping(true);
+    void window.electronAPI.exec.cancel().catch(() => undefined);
+    stopTimeoutRef.current = setTimeout(() => {
+      // No confirmation: give the form back rather than leave the screen stuck.
+      stopTimer();
+      detach();
+      setRunState('idle');
+      setStopNotice("CLUI couldn't confirm it stopped.");
+    }, STOP_CONFIRM_MS);
+  }
+
   if (runState === 'running') {
     return (
-      <div style={styles.root}>
-        <div style={styles.runningOverlay}>
-          <div style={styles.runningDots}>
-            <span style={{ ...styles.runDot, animationDelay: '0ms' }} />
-            <span style={{ ...styles.runDot, animationDelay: '200ms' }} />
-            <span style={{ ...styles.runDot, animationDelay: '400ms' }} />
-          </div>
-          <div style={styles.runningTitle}>Running…</div>
-          <div style={styles.runningElapsed}>{elapsed}s</div>
-          <div style={styles.runningLog}>
-            {logs.slice(-3).map((l, i) => (
-              <div key={i} style={{ ...styles.logLine, opacity: i === logs.slice(-3).length - 1 ? 1 : 0.4 }}>
-                {l.line.slice(0, 80)}
-              </div>
-            ))}
-          </div>
-          <button type="button" style={styles.cancelBtn} onClick={() => window.electronAPI.exec.cancel()}>
-            Cancel
-          </button>
-        </div>
+      <div className="ui-page ui-page--narrow">
+        <RunningPanel title={title} status={repairMsg} logs={logs} elapsed={elapsed} stopping={stopping} onStop={stop} />
       </div>
     );
   }
 
-  // Error state
-  if (runState === 'error') {
-    return (
-      <div style={styles.root}>
-        <div style={styles.errorOverlay}>
-          <div style={styles.errorIcon}>⚠️</div>
-          <div style={styles.errorTitle}>Something went wrong</div>
-          <div style={styles.errorMsg}>{runError}</div>
-          <div style={styles.btnRow}>
-            <button type="button" style={styles.primaryBtn} onClick={handleRetry}>Try again</button>
-            <button type="button" style={styles.secondaryBtn} onClick={onBack}>Go home</button>
-          </div>
-          {fixStatus === 'idle' && (
-            <button type="button" style={styles.autofixBtn} onClick={handleAutofix}>
-              🔧 Auto-fix with AI
-            </button>
-          )}
-          {fixStatus === 'thinking' && (
-            <div style={styles.fixMsg}>Analyzing error and generating fix…</div>
-          )}
-          {fixStatus === 'done' && fixMsg && (
-            <div style={styles.fixMsg}>{fixMsg}</div>
-          )}
-          {logs.length > 0 && (
-            <>
-              <button
-                type="button"
-                style={styles.logsToggle}
-                onClick={() => setShowErrorLogs((v) => !v)}
-              >
-                {showErrorLogs ? 'Hide' : 'Show'} logs ({logs.length})
-              </button>
-              {showErrorLogs && (
-                <div style={styles.logsPanel}>
-                  {logs.map((l, i) => (
-                    <div
-                      key={i}
-                      style={{
-                        ...styles.logLine,
-                        color: l.stream === 'stderr' ? 'var(--red)' : 'var(--text)',
-                      }}
-                    >
-                      {l.line}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  if (!currentStep) return null;
-
-  const slideStyle: React.CSSProperties = animating
-    ? {
-        opacity: 0,
-        transform: direction === 'forward' ? 'translateX(-20px)' : 'translateX(20px)',
-        transition: 'opacity 0.2s ease, transform 0.2s ease',
-      }
-    : {
-        opacity: 1,
-        transform: 'translateX(0)',
-        transition: 'opacity 0.2s ease, transform 0.2s ease',
-      };
+  const failed = runState === 'error';
 
   return (
-    <div style={styles.root}>
-      <div style={styles.content}>
-        {/* Header */}
-        <div style={styles.header}>
-          <button type="button" style={styles.backBtn} onClick={stepIndex > 0 ? goBack : onBack}>
-            ←
-          </button>
-          <div style={styles.toolName}>{schema.projectName}</div>
-          <SupportBadge
-            tier={projectMeta?.supportTier ?? (schemaSource === 'registry' ? 'compatible' : 'experimental')}
-            title={projectMeta?.supportReason}
-          />
-          <div style={{ flex: 1 }} />
-        </div>
+    <div className="ui-page ui-page--narrow" ref={formRef}>
+      <BackButton onClick={onBack} />
 
-        {/* Progress dots */}
-        <div style={styles.progressDots}>
-          {visibleSteps.map((_, i) => (
-            <div
-              key={i}
-              style={{
-                ...styles.dot,
-                background: i <= stepIndex ? 'var(--accent)' : 'var(--border)',
-                width: i === stepIndex ? 20 : 8,
-              }}
-            />
-          ))}
-        </div>
+      <header className="gf-head">
+        <h1 className="ui-h1">{title}</h1>
+        {workflow.description && <p className="ui-lead">{workflow.description}</p>}
+        <div className="gf-uses">Uses {schema.projectName}{tested ? ' · Tested on a sample file' : ''}</div>
+      </header>
 
-        {contextHint && (
-          <div style={styles.contextCard}>
-            <div style={styles.contextTitle}>{contextHint.title}</div>
-            <div style={styles.contextDesc}>{contextHint.description}</div>
-          </div>
+      {stopNotice && <Notice>{stopNotice}</Notice>}
+
+      {contextHint && (
+        <Notice>
+          <strong>{contextHint.title}</strong>
+          <div className="ui-muted">{contextHint.description}</div>
+        </Notice>
+      )}
+
+      <form
+        noValidate
+        className="gf-form"
+        onSubmit={(e) => { e.preventDefault(); if (!disabledReason && !failed) void handleRun(); }}
+      >
+        {primarySteps.map((s) => (
+          <StepField key={s.id} step={s} value={values[s.id]} onChange={(v) => setValues((p) => ({ ...p, [s.id]: v }))} />
+        ))}
+
+        {moreSteps.length > 0 && (
+          <Disclosure label="More options">
+            <div className="gf-more">
+              {moreSteps.map((s) => (
+                <StepField key={s.id} step={s} value={values[s.id]} onChange={(v) => setValues((p) => ({ ...p, [s.id]: v }))} />
+              ))}
+            </div>
+          </Disclosure>
         )}
 
-        {/* Step card */}
-        <div style={{ ...styles.stepCard, ...slideStyle }}>
-          <div style={styles.stepMeta}>
-            {stepIndex + 1} / {totalSteps}
-          </div>
-          <div style={styles.stepLabel}>{currentStep.label}</div>
-          {currentStep.description && (
-            <div style={styles.stepDesc}>{currentStep.description}</div>
+        <div className="gf-actions">
+          {failed && (
+            <>
+              <div ref={errorRef} tabIndex={-1} className="gf-error">
+                <Notice tone="danger">
+                  <div>{repairFailed || `Couldn't finish “${title}”. Your choices are still here, so you can try again.`}</div>
+                </Notice>
+              </div>
+              <LogDetails logs={logs} extra={runError} />
+            </>
           )}
 
-          <div style={styles.inputArea}>
-            <StepInput
-              step={currentStep}
-              value={values[currentStep.id]}
-              onChange={(val) => setValue(currentStep.id, val)}
-              onEnter={canAdvance() ? goNext : undefined}
-              inputRef={inputRef}
+          {failed ? (
+            <div className="gf-btn-row">
+              <Button variant="primary" size="lg" disabled={fixStatus === 'thinking'} onClick={() => { backToForm(); void handleRun(); }}>Try again</Button>
+              {!repairFailed && fixStatus === 'idle' && !aiReady && (
+                <Button variant="secondary" size="lg" icon="sparkle" onClick={onNeedKey}>Connect AI to fix it</Button>
+              )}
+              {!repairFailed && fixStatus === 'done' && !fixedJob && (
+                <Button variant="secondary" size="lg" icon="sparkle" onClick={() => { setFixStatus('idle'); void findFix(true); }}>Look for a fix again</Button>
+              )}
+            </div>
+          ) : (
+            <div className="gf-primary-row">
+              <Button type="submit" variant="primary" size="lg" disabled={!!disabledReason}>{title}</Button>
+              {disabledReason && <span className="gf-reason" role="status">{disabledReason}</span>}
+            </div>
+          )}
+          {failed && fixStatus === 'thinking' && <div className="gf-reason" role="status">CLUI is looking for a fix…</div>}
+          {failed && fixStatus === 'done' && fixMsg && <div className="gf-reason" role="status">{fixMsg}</div>}
+          {!failed && (
+            <RunDetails
+              workflow={currentWorkflow}
+              values={values}
+              dockerImage={schema.dockerImage}
+              dockerfilePath={schema.dockerfilePath}
+              projectId={projectId}
+              ready={!disabledReason}
             />
-          </div>
-
-          {/* Action row */}
-          <div style={styles.actionRow}>
-            <button
-              type="button"
-              style={{ ...styles.nextBtn, opacity: canAdvance() ? 1 : 0.4 }}
-              onClick={goNext}
-              disabled={!canAdvance()}
-            >
-              {isLast ? 'Run →' : 'Next →'}
-            </button>
-            {!currentStep.required && !isLast && (
-              <button type="button" style={styles.skipBtn} onClick={goNext}>
-                Skip
-              </button>
-            )}
-          </div>
+          )}
         </div>
-      </div>
+      </form>
+
+      {!failed && (
+        <RecentRuns
+          projectId={projectId}
+          workflowId={workflow.id}
+          onRedo={(inputs) => {
+            const known = new Set((workflow.steps ?? []).map((st) => st.id));
+            const picked: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(inputs)) if (known.has(k)) picked[k] = v;
+            setValues(initValues(workflow, picked));
+          }}
+        />
+      )}
     </div>
   );
 }
-
-// ── Per-step input renderer ────────────────────────────────────────────────────
-
-interface StepInputProps {
-  step: Step;
-  value: unknown;
-  onChange: (val: unknown) => void;
-  onEnter?: () => void;
-  inputRef: React.RefObject<HTMLInputElement | null>;
-}
-
-function StepInput({ step, value, onChange, onEnter, inputRef }: StepInputProps) {
-  if (step.type === 'file_input') {
-    const paths = Array.isArray(value) ? value as string[] : value ? [value as string] : [];
-    return (
-      <DragDropFile
-        multiple={step.multiple}
-        accept={step.accept}
-        value={paths}
-        onChange={(newPaths) => onChange(step.multiple ? newPaths : newPaths[0])}
-        label={step.label}
-        description={step.description}
-      />
-    );
-  }
-
-  if (step.type === 'directory_input') {
-    const paths = Array.isArray(value) ? value as string[] : value ? [value as string] : [];
-    return (
-      <DragDropFile
-        directory
-        value={paths}
-        onChange={(newPaths) => onChange(newPaths[0])}
-        label={step.label}
-        description={step.description}
-      />
-    );
-  }
-
-  if (step.type === 'dropdown' && step.options) {
-    return (
-      <div style={styles.optionGrid}>
-        {step.options.map((opt) => (
-          <button
-            key={opt.value}
-            type="button"
-            style={{
-              ...styles.optionBtn,
-              borderColor: value === opt.value ? 'var(--accent)' : 'var(--border)',
-              background: value === opt.value ? 'rgba(var(--accent-rgb),0.08)' : 'var(--surface)',
-            }}
-            onClick={() => { onChange(opt.value); }}
-          >
-            <div style={styles.optionLabel}>{opt.label}</div>
-            {opt.description && <div style={styles.optionDesc}>{opt.description}</div>}
-          </button>
-        ))}
-      </div>
-    );
-  }
-
-  if (step.type === 'radio' && step.options) {
-    return (
-      <div style={styles.optionGrid}>
-        {step.options.map((opt) => (
-          <button
-            key={opt.value}
-            type="button"
-            style={{
-              ...styles.optionBtn,
-              borderColor: value === opt.value ? 'var(--accent)' : 'var(--border)',
-              background: value === opt.value ? 'rgba(var(--accent-rgb),0.08)' : 'var(--surface)',
-            }}
-            onClick={() => { onChange(opt.value); }}
-          >
-            <div style={styles.optionLabel}>{opt.label}</div>
-          </button>
-        ))}
-      </div>
-    );
-  }
-
-  if (step.type === 'toggle' || step.type === 'checkbox') {
-    const checked = value === true || value === 'true';
-    return (
-      <div style={styles.toggleRow}>
-        <button
-          type="button"
-          style={{ ...styles.toggleBtn, background: checked ? 'var(--accent)' : 'var(--border)' }}
-          onClick={() => onChange(!checked)}
-        >
-          <div style={{ ...styles.toggleThumb, transform: checked ? 'translateX(22px)' : 'translateX(2px)' }} />
-        </button>
-        <span style={styles.toggleLabel}>{checked ? 'Yes' : 'No'}</span>
-      </div>
-    );
-  }
-
-  if (step.type === 'textarea') {
-    return (
-      <textarea
-        value={(value as string) ?? ''}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={step.placeholder ?? ''}
-        style={styles.textarea}
-        rows={4}
-      />
-    );
-  }
-
-  if (step.type === 'number') {
-    return (
-      <input
-        ref={inputRef as React.RefObject<HTMLInputElement>}
-        type="number"
-        value={(value as string) ?? ''}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={step.placeholder ?? ''}
-        min={step.min}
-        max={step.max}
-        step={step.step}
-        style={styles.textInput}
-        onKeyDown={(e) => e.key === 'Enter' && onEnter?.()}
-      />
-    );
-  }
-
-  // Default: text input
-  return (
-    <input
-      ref={inputRef as React.RefObject<HTMLInputElement>}
-      type="text"
-      value={(value as string) ?? ''}
-      onChange={(e) => onChange(e.target.value)}
-      placeholder={step.placeholder ?? ''}
-      style={styles.textInput}
-      onKeyDown={(e) => e.key === 'Enter' && onEnter?.()}
-    />
-  );
-}
-
-const styles: Record<string, React.CSSProperties> = {
-  root: { flex: 1, display: 'flex', justifyContent: 'center', alignItems: 'center', padding: '24px' },
-  content: { width: '100%', maxWidth: 480, display: 'flex', flexDirection: 'column', gap: 24 },
-  header: { display: 'flex', alignItems: 'center', gap: 12 },
-  backBtn: {
-    background: 'transparent', border: 'none',
-    color: 'var(--text-muted)', fontSize: 18, cursor: 'pointer', padding: '4px 6px',
-    fontFamily: 'inherit',
-  },
-  toolName: { fontSize: 14, fontWeight: 700, color: 'var(--text)' },
-  communityBadge: {
-    fontSize: 10, fontWeight: 700, padding: '2px 8px',
-    background: 'rgba(139,92,246,0.12)', color: '#8b5cf6',
-    borderRadius: 10, border: '1px solid rgba(139,92,246,0.25)',
-    whiteSpace: 'nowrap' as const,
-  },
-  progressDots: { display: 'flex', gap: 5, alignItems: 'center', justifyContent: 'center' },
-  dot: { height: 6, borderRadius: 3, background: 'var(--border)', transition: 'all 0.3s ease' },
-  contextCard: {
-    padding: '14px 16px',
-    borderRadius: 14,
-    border: '1px solid var(--border)',
-    background: 'var(--surface)',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 4,
-  },
-  contextTitle: {
-    fontSize: 11,
-    fontWeight: 700,
-    color: 'var(--text)',
-    textTransform: 'uppercase' as const,
-    letterSpacing: '0.06em',
-  },
-  contextDesc: {
-    fontSize: 13,
-    color: 'var(--text-muted)',
-    lineHeight: 1.5,
-  },
-  stepCard: {
-    background: 'var(--surface)', border: '1px solid var(--border)',
-    borderRadius: 16, padding: '28px 28px 24px',
-    display: 'flex', flexDirection: 'column', gap: 16,
-  },
-  stepMeta: { fontSize: 11, color: 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase' as const, letterSpacing: '0.06em' },
-  stepLabel: { fontSize: 20, fontWeight: 700, color: 'var(--text)', lineHeight: 1.3 },
-  stepDesc: { fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.5, marginTop: -6 },
-  inputArea: { marginTop: 4 },
-  actionRow: { display: 'flex', alignItems: 'center', gap: 12, marginTop: 4 },
-  nextBtn: {
-    padding: '11px 24px', borderRadius: 10, border: 'none',
-    background: 'var(--accent)', color: 'var(--bg)',
-    fontSize: 14, fontWeight: 700, cursor: 'pointer',
-    transition: 'opacity 0.2s',
-    fontFamily: 'inherit',
-  },
-  skipBtn: {
-    background: 'transparent', border: 'none',
-    color: 'var(--text-muted)', fontSize: 13, cursor: 'pointer',
-    fontFamily: 'inherit',
-  },
-  textInput: {
-    width: '100%', padding: '13px 16px',
-    background: 'var(--surface-2)', border: '1px solid var(--border)',
-    borderRadius: 10, color: 'var(--text)', fontSize: 15,
-    outline: 'none', boxSizing: 'border-box' as const,
-    fontFamily: 'inherit',
-  },
-  textarea: {
-    width: '100%', padding: '13px 16px',
-    background: 'var(--surface-2)', border: '1px solid var(--border)',
-    borderRadius: 10, color: 'var(--text)', fontSize: 14,
-    outline: 'none', resize: 'vertical' as const, boxSizing: 'border-box' as const,
-    fontFamily: 'inherit',
-  },
-  optionGrid: { display: 'flex', flexWrap: 'wrap' as const, gap: 8 },
-  optionBtn: {
-    flex: '1 1 auto', minWidth: 100,
-    padding: '10px 14px', borderRadius: 10,
-    border: '1px solid', background: 'var(--surface)',
-    cursor: 'pointer', textAlign: 'left' as const,
-    transition: 'border-color 0.15s, background 0.15s',
-    fontFamily: 'inherit',
-  },
-  optionLabel: { fontSize: 13, fontWeight: 600, color: 'var(--text)' },
-  optionDesc: { fontSize: 11, color: 'var(--text-muted)', marginTop: 2 },
-  toggleRow: { display: 'flex', alignItems: 'center', gap: 12 },
-  toggleBtn: {
-    width: 48, height: 26, borderRadius: 13, border: 'none',
-    cursor: 'pointer', position: 'relative' as const,
-    transition: 'background 0.2s',
-    flexShrink: 0,
-  },
-  toggleThumb: {
-    position: 'absolute' as const, top: 3, width: 20, height: 20,
-    borderRadius: '50%', background: 'white',
-    transition: 'transform 0.2s ease',
-  },
-  toggleLabel: { fontSize: 14, color: 'var(--text)' },
-  // Running overlay
-  runningOverlay: {
-    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16,
-    textAlign: 'center' as const,
-  },
-  runningDots: { display: 'flex', gap: 8 },
-  runDot: {
-    width: 12, height: 12, borderRadius: '50%', background: 'var(--accent)',
-    animation: 'bounce 1.2s infinite', display: 'inline-block',
-  },
-  runningTitle: { fontSize: 20, fontWeight: 700, color: 'var(--text)' },
-  runningElapsed: { fontSize: 13, color: 'var(--text-muted)' },
-  runningLog: {
-    width: '100%', maxWidth: 400,
-    background: 'var(--surface)', border: '1px solid var(--border)',
-    borderRadius: 8, padding: '10px 12px',
-    display: 'flex', flexDirection: 'column', gap: 2,
-  },
-  logLine: { fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text)', lineHeight: 1.5, whiteSpace: 'pre-wrap' as const, wordBreak: 'break-all' as const },
-  cancelBtn: {
-    background: 'transparent', border: '1px solid var(--border)', borderRadius: 8,
-    color: 'var(--text-muted)', fontSize: 12, cursor: 'pointer', padding: '6px 14px',
-    fontFamily: 'inherit',
-  },
-  // Error overlay
-  errorOverlay: {
-    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16,
-    textAlign: 'center' as const, width: '100%', maxWidth: 480,
-  },
-  errorIcon: { fontSize: 40 },
-  errorTitle: { fontSize: 20, fontWeight: 700, color: 'var(--text)' },
-  errorMsg: {
-    fontSize: 12, color: 'var(--text-muted)', maxWidth: 360,
-    background: 'var(--surface)', border: '1px solid var(--border)',
-    borderRadius: 8, padding: '10px 14px', fontFamily: 'var(--font-mono)',
-    lineHeight: 1.6,
-  },
-  btnRow: { display: 'flex', gap: 10 },
-  logsToggle: {
-    background: 'transparent', border: 'none',
-    color: 'var(--text-muted)', fontSize: 12, cursor: 'pointer',
-    textDecoration: 'underline', fontFamily: 'inherit',
-  },
-  logsPanel: {
-    width: '100%', background: 'var(--surface)', border: '1px solid var(--border)',
-    borderRadius: 8, padding: '10px 12px', maxHeight: 220, overflowY: 'auto' as const,
-    display: 'flex', flexDirection: 'column', gap: 2, textAlign: 'left' as const,
-  },
-  primaryBtn: {
-    padding: '10px 20px', borderRadius: 10, border: 'none',
-    background: 'var(--accent)', color: 'var(--bg)',
-    fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
-  },
-  secondaryBtn: {
-    padding: '10px 20px', borderRadius: 10,
-    border: '1px solid var(--border)', background: 'transparent',
-    color: 'var(--text)', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
-  },
-  autofixBtn: {
-    marginTop: 4,
-    padding: '9px 18px', borderRadius: 10,
-    border: '1px solid var(--border)', background: 'var(--surface-2)',
-    color: 'var(--text)', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
-  },
-  fixMsg: {
-    marginTop: 4, fontSize: 12, color: 'var(--text-muted)', fontStyle: 'italic',
-  },
-};

@@ -19,11 +19,6 @@ export function getProjectsDir(): string {
   return path.join(getUserDataDir(), 'projects');
 }
 
-/** Export jobs are separate from installed projects and never routed to executors. */
-export function getExportsDir(): string {
-  return path.join(getUserDataDir(), 'exports');
-}
-
 /** App-managed CLI tools downloaded by CLUI (pinned and checksum-verified). */
 export function getToolsDir(): string {
   return path.join(getUserDataDir(), 'tools');

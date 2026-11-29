@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { ArtifactExportAPI, AssistantAPI, CreationsAPI, ExportJob, SourceBuildAPI } from '@gui-bridge/shared';
+import type { AssistantAPI, CreationsAPI, OpenRouterAuthAPI } from '@gui-bridge/shared';
 import {
   IPCChannel,
   type DockerBuildRequest,
@@ -7,6 +7,7 @@ import {
   type DockerHealthResponse,
   type ExecRunRequest,
   type ExecRunResponse,
+  type ExecPreviewResponse,
   type ExecLogEvent,
   type ExecCompleteEvent,
   type FilePickRequest,
@@ -29,6 +30,8 @@ import {
   type ExecAutofixRequest,
   type ExecAutofixResponse,
   type SchemaSaveRequest,
+  type SchemaSaveFixedJobRequest,
+  type ToolRepairEvent,
   type SchemaSaveResponse,
   type GithubSearchRequest,
   type GithubSearchResponse,
@@ -84,14 +87,6 @@ import {
   type FolderRunLogEvent,
   type FolderRunCompleteEvent,
   type FolderRunUrlEvent,
-  type VoiceHealthResponse,
-  type VoiceTranscribeRequest,
-  type VoiceTranscribeResponse,
-  type VoiceTranscriptionGetRequest,
-  type VoiceTranscriptionGetResponse,
-  type VoiceTranscriptionCancelRequest,
-  type VoiceTranscriptionExportRequest,
-  type VoiceTranscriptionExportResponse,
 } from '@gui-bridge/shared';
 
 // ── Drag-and-drop path resolution (Electron 32+) ──────────────────────────────
@@ -120,10 +115,9 @@ let lastDroppedPaths: string[] = [];
 // ── Type-safe API exposed to the renderer via contextBridge. ──────────────────
 // contextIsolation: true — renderer cannot access Node APIs directly.
 export interface ElectronAPI {
-  sourceBuilds: SourceBuildAPI;
-  exports: ArtifactExportAPI;
   assistant: AssistantAPI;
   creations: CreationsAPI;
+  openrouterAuth: OpenRouterAuthAPI;
   app: {
     getDesktopPath: () => Promise<string>;
     notify: (req: AppNotifyRequest) => Promise<void>;
@@ -140,6 +134,7 @@ export interface ElectronAPI {
   exec: {
     run: (req: ExecRunRequest) => Promise<ExecRunResponse>;
     schemaRun: (req: ExecSchemaRunRequest) => Promise<ExecRunResponse>;
+    preview: (req: ExecSchemaRunRequest) => Promise<ExecPreviewResponse>;
     cancel: () => Promise<void>;
     autofix: (req: ExecAutofixRequest) => Promise<ExecAutofixResponse>;
   };
@@ -147,6 +142,7 @@ export interface ElectronAPI {
     load: (req: SchemaLoadRequest) => Promise<SchemaLoadResponse>;
     generate: (req: SchemaGenerateRequest) => Promise<SchemaGenerateResponse>;
     save: (req: SchemaSaveRequest) => Promise<SchemaSaveResponse>;
+    saveFixedJob: (req: SchemaSaveFixedJobRequest) => Promise<SchemaSaveResponse>;
   };
   analyzer: {
     run: (req: AnalyzerRunRequest) => Promise<AnalyzerRunResponse>;
@@ -188,13 +184,6 @@ export interface ElectronAPI {
   native: {
     checkCapabilities: () => Promise<NativeCapabilities>;
   };
-  voice: {
-    checkHealth: () => Promise<VoiceHealthResponse>;
-    transcribe: (req: VoiceTranscribeRequest) => Promise<VoiceTranscribeResponse>;
-    getTranscription: (req: VoiceTranscriptionGetRequest) => Promise<VoiceTranscriptionGetResponse>;
-    cancelTranscription: (req: VoiceTranscriptionCancelRequest) => Promise<void>;
-    exportTranscription: (req: VoiceTranscriptionExportRequest) => Promise<VoiceTranscriptionExportResponse>;
-  };
   projects: {
     install: (req: ProjectInstallRequest) => Promise<ProjectInstallResponse>;
     cancelInstall: (req: ProjectInstallCancelRequest) => Promise<ProjectInstallCancelResponse>;
@@ -222,6 +211,7 @@ export interface ElectronAPI {
     folderRunComplete: (callback: (event: FolderRunCompleteEvent) => void) => () => void;
     folderRunUrl: (callback: (event: FolderRunUrlEvent) => void) => () => void;
     analysisProgress: (callback: (event: AnalysisProgressEvent) => void) => () => void;
+    toolRepair: (callback: (event: ToolRepairEvent) => void) => () => void;
     installProgress: (callback: (event: InstallProgressEvent) => void) => () => void;
     dockerStatus: (callback: (event: DockerStatusEvent) => void) => () => void;
     menuAction: (callback: (action: string) => void) => () => void;
@@ -229,40 +219,23 @@ export interface ElectronAPI {
 }
 
 const api: ElectronAPI = {
-  sourceBuilds: {
-    settings: () => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_SETTINGS),
-    configure: (req) => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_CONFIGURE, req),
-    start: (req) => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_START, req),
-    list: () => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_LIST),
-    refresh: (req) => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_REFRESH, req),
-    cancel: (req) => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_CANCEL, req),
-    openRun: (req) => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_OPEN_RUN, req),
-    saveWorkflow: () => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_SAVE_WORKFLOW),
-  },
   assistant: {
     turn: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_TURN, req),
     plan: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_PLAN, req),
     build: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_BUILD, req),
     end: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_END, req),
   },
+  openrouterAuth: {
+    start: () => ipcRenderer.invoke(IPCChannel.OPENROUTER_SIGN_IN_START),
+    cancel: () => ipcRenderer.invoke(IPCChannel.OPENROUTER_SIGN_IN_CANCEL),
+    status: () => ipcRenderer.invoke(IPCChannel.OPENROUTER_SIGN_IN_STATUS),
+  },
   creations: {
     list: () => ipcRenderer.invoke(IPCChannel.CREATIONS_LIST),
     open: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_OPEN, req),
     showInFolder: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_SHOW, req),
     remove: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_REMOVE, req),
-  },
-  exports: {
-    inspect: (req) => ipcRenderer.invoke(IPCChannel.EXPORT_INSPECT, req),
-    start: (req) => ipcRenderer.invoke(IPCChannel.EXPORT_START, req),
-    get: (req) => ipcRenderer.invoke(IPCChannel.EXPORT_GET, req),
-    list: () => ipcRenderer.invoke(IPCChannel.EXPORT_LIST),
-    cancel: (req) => ipcRenderer.invoke(IPCChannel.EXPORT_CANCEL, req),
-    save: (req) => ipcRenderer.invoke(IPCChannel.EXPORT_SAVE, req),
-    onProgress: (callback) => {
-      const listener = (_event: Electron.IpcRendererEvent, job: ExportJob) => callback(job);
-      ipcRenderer.on(IPCChannel.EXPORT_PROGRESS, listener);
-      return () => { ipcRenderer.removeListener(IPCChannel.EXPORT_PROGRESS, listener); };
-    },
+    rename: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_RENAME, req),
   },
   app: {
     getDesktopPath: () => ipcRenderer.invoke(IPCChannel.APP_GET_PATH, 'desktop'),
@@ -288,6 +261,8 @@ const api: ElectronAPI = {
       ipcRenderer.invoke(IPCChannel.EXEC_RUN, req),
     schemaRun: (req: ExecSchemaRunRequest) =>
       ipcRenderer.invoke(IPCChannel.EXEC_SCHEMA_RUN, req),
+    preview: (req: ExecSchemaRunRequest) =>
+      ipcRenderer.invoke(IPCChannel.EXEC_PREVIEW, req),
     cancel: () =>
       ipcRenderer.invoke(IPCChannel.EXEC_CANCEL),
     autofix: (req: ExecAutofixRequest) =>
@@ -301,6 +276,8 @@ const api: ElectronAPI = {
       ipcRenderer.invoke(IPCChannel.SCHEMA_GENERATE, req),
     save: (req: SchemaSaveRequest) =>
       ipcRenderer.invoke(IPCChannel.SCHEMA_SAVE, req),
+    saveFixedJob: (req: SchemaSaveFixedJobRequest) =>
+      ipcRenderer.invoke(IPCChannel.SCHEMA_SAVE_FIXED_JOB, req),
   },
 
   analyzer: {
@@ -372,14 +349,6 @@ const api: ElectronAPI = {
     checkCapabilities: (): Promise<NativeCapabilities> =>
       ipcRenderer.invoke(IPCChannel.NATIVE_CHECK_CAPABILITIES),
   },
-  voice: {
-    checkHealth: () => ipcRenderer.invoke(IPCChannel.VOICE_HEALTH),
-    transcribe: (req: VoiceTranscribeRequest) => ipcRenderer.invoke(IPCChannel.VOICE_TRANSCRIBE, req),
-    getTranscription: (req: VoiceTranscriptionGetRequest) => ipcRenderer.invoke(IPCChannel.VOICE_TRANSCRIPTION_GET, req),
-    cancelTranscription: (req: VoiceTranscriptionCancelRequest) => ipcRenderer.invoke(IPCChannel.VOICE_TRANSCRIPTION_CANCEL, req),
-    exportTranscription: (req: VoiceTranscriptionExportRequest) => ipcRenderer.invoke(IPCChannel.VOICE_TRANSCRIPTION_EXPORT, req),
-  },
-
   projects: {
     install: (req: ProjectInstallRequest) =>
       ipcRenderer.invoke(IPCChannel.PROJECT_INSTALL, req),
@@ -454,6 +423,12 @@ const api: ElectronAPI = {
       const listener = (_: Electron.IpcRendererEvent, event: AnalysisProgressEvent) => callback(event);
       ipcRenderer.on(IPCChannel.ANALYSIS_PROGRESS, listener);
       return () => ipcRenderer.removeListener(IPCChannel.ANALYSIS_PROGRESS, listener);
+    },
+
+    toolRepair: (callback: (event: ToolRepairEvent) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, event: ToolRepairEvent) => callback(event);
+      ipcRenderer.on(IPCChannel.TOOL_REPAIR_PROGRESS, listener);
+      return () => ipcRenderer.removeListener(IPCChannel.TOOL_REPAIR_PROGRESS, listener);
     },
 
     installProgress: (callback: (event: InstallProgressEvent) => void) => {

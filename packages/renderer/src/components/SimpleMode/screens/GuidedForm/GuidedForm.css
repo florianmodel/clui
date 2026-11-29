@@ -1,0 +1,43 @@
+.gf-head { display: flex; flex-direction: column; gap: 8px; }
+.gf-uses { font-size: var(--fs-xs); color: var(--text-faint); }
+.gf-form { display: flex; flex-direction: column; gap: 20px; }
+.gf-more { display: flex; flex-direction: column; gap: 16px; }
+.gf-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.gf-toggle-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.gf-actions { display: flex; flex-direction: column; gap: 10px; padding-top: 4px; }
+.gf-primary-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.gf-reason { font-size: var(--fs-sm); color: var(--text-muted); }
+.gf-saved { font-size: var(--fs-xs); color: var(--text-faint); }
+.gf-run { display: flex; flex-direction: column; gap: 16px; align-items: stretch; }
+.gf-run-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.gf-fix { display: flex; flex-direction: column; gap: 6px; }
+.gf-btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.gf-error:focus { outline: none; }
+.gf-error:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-md); }
+
+/* Bounded numbers: a slider with the value on the right and plain end labels. */
+.gf-range { display: flex; flex-direction: column; gap: 4px; }
+.gf-range__row { display: flex; align-items: center; gap: 14px; }
+.gf-range__input { flex: 1; min-width: 0; accent-color: var(--text); height: 24px; }
+.gf-range__value { min-width: 52px; text-align: right; font-size: var(--fs-md); font-weight: 600; font-variant-numeric: tabular-nums; }
+.gf-range__ends { display: flex; justify-content: space-between; font-size: var(--fs-xs); color: var(--text-faint); padding-right: 66px; }
+
+/* Recent runs of this job. */
+.gf-recent { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+.gf-recent__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.gf-recent__item { display: flex; align-items: center; gap: 8px; padding: 8px 0; }
+.gf-recent__item + .gf-recent__item { border-top: 1px solid var(--border); }
+.gf-recent__text { flex: 1; min-width: 0; }
+.gf-recent__name { font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Under the job's button: where it saves, and the exact command one click away. */
+.gf-details { display: flex; flex-direction: column; gap: 8px; }
+.gf-details__row { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.gf-details__toggle {
+  border: none; background: none; padding: 0; font: inherit; font-size: var(--fs-xs);
+  color: var(--text-faint); text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
+}
+.gf-details__toggle:hover { color: var(--text-muted); }
+.gf-details__body { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--border); }
+.gf-details__cmd { margin: 0; font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-muted); }
+.gf-details__line { font-size: var(--fs-xs); color: var(--text-faint); overflow-wrap: anywhere; }

@@ -3,21 +3,22 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
 import { registerIpcHandlers } from './ipc/index.js';
-import { registerExportHandlers } from './ipc/export-handlers.js';
-import { registerSourceBuildHandlers } from './ipc/source-build-handlers.js';
 import { registerAssistantHandlers } from './ipc/assistant-handlers.js';
+import { registerOpenRouterAuthHandlers } from './ipc/openrouter-auth-handlers.js';
 import { isMicrophoneRequestFromApp } from './ipc/security.js';
-import { WindowsBuildService } from './builds/WindowsBuildService.js';
-import { BuildSettingsStore } from './builds/BuildSettingsStore.js';
-import { ArtifactExportService } from './artifacts/ArtifactExportService.js';
 import { buildAppMenu } from './menu.js';
 import { configManager } from './config/ConfigManager.js';
 import { IPCChannel } from '@gui-bridge/shared';
 import type { DockerStatusEvent } from '@gui-bridge/shared';
 import { DockerHealthMonitor } from './docker/DockerHealthMonitor.js';
-import { getUserDataDir, getExportsDir } from './paths.js';
+import { getUserDataDir } from './paths.js';
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
+
+// The packaged app is named by electron-builder (productName). In development
+// Electron's own bundle runs, so name the app here: menus, About, and the
+// userData folder ("CLUI", the same folder the packaged app uses).
+app.setName('CLUI');
 const healthMonitor = new DockerHealthMonitor();
 
 let mainWindow: BrowserWindow | null = null;
@@ -64,7 +65,9 @@ function createWindow(): void {
 
   if (isDev) {
     mainWindow.loadURL('http://localhost:5173');
-    mainWindow.webContents.openDevTools();
+    // DevTools stay closed unless asked for (View → Toggle Developer Tools,
+    // or start with CLUI_DEVTOOLS=1).
+    if (process.env.CLUI_DEVTOOLS === '1') mainWindow.webContents.openDevTools();
   } else {
     mainWindow.loadFile(
       path.join(__dirname, '../../renderer/dist/index.html'),
@@ -150,19 +153,16 @@ function removeLegacyConfig(oldDir: string): void {
 }
 
 app.whenReady().then(() => {
+  // Development only: show CLUI's icon in the Dock instead of Electron's.
+  if (isDev && process.platform === 'darwin') {
+    const devIcon = path.join(app.getAppPath(), 'build', 'icon.png');
+    if (fs.existsSync(devIcon)) app.dock?.setIcon(devIcon);
+  }
+
   migrateOldDataIfNeeded();
   registerIpcHandlers(getWindow);
   registerAssistantHandlers(getWindow);
-  const exportService = new ArtifactExportService(getExportsDir(), undefined, (job) => {
-    const win = getWindow();
-    if (win && !win.isDestroyed()) win.webContents.send(IPCChannel.EXPORT_PROGRESS, job);
-  });
-  registerExportHandlers(getWindow, exportService);
-  registerSourceBuildHandlers(getWindow, new WindowsBuildService(
-    path.join(getUserDataDir(), 'source-build-jobs'),
-    new BuildSettingsStore(path.join(getUserDataDir(), 'source-build-settings.json')),
-  ));
-  app.once('before-quit', () => exportService.shutdown());
+  registerOpenRouterAuthHandlers(getWindow);
   buildAppMenu(getWindow);
   createWindow();
 

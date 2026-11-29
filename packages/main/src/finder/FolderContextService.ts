@@ -124,7 +124,7 @@ export class FolderContextService {
         type: 'run',
         kind: 'setup',
         label: 'Set up project',
-        description: 'Install this folder\'s Node packages.',
+        description: 'Download what this project needs to run.',
         commandPreview: 'npm install',
         confirm: {
           title: 'Set up project',
@@ -141,8 +141,8 @@ export class FolderContextService {
         id: `node:start:${primaryStartScript}`,
         type: 'run',
         kind: 'start',
-        label: 'Start application',
-        description: 'Run the main app command for this folder.',
+        label: 'Open the app',
+        description: 'Start the app from this folder.',
         commandPreview: `npm run ${primaryStartScript}`,
       });
     }
@@ -152,8 +152,8 @@ export class FolderContextService {
         id: 'node:build',
         type: 'run',
         kind: 'build',
-        label: 'Build app',
-        description: 'Create a production-ready build.',
+        label: 'Build the app',
+        description: 'Create the finished version of the app.',
         commandPreview: 'npm run build',
       });
     }
@@ -164,8 +164,8 @@ export class FolderContextService {
         id: `node:check:${checkScript}`,
         type: 'run',
         kind: 'check',
-        label: 'Run checks',
-        description: 'Run the project\'s checks in this folder.',
+        label: 'Check the project',
+        description: 'Look for problems in this project.',
         commandPreview: `npm run ${checkScript}`,
       });
     }
@@ -186,7 +186,7 @@ export class FolderContextService {
         type: 'run',
         kind: 'other',
         label: this.labelForNodeScript(name),
-        description: 'Run another safe project script in this folder.',
+        description: 'Another task this project offers.',
         commandPreview: `npm run ${name}`,
       });
     }
@@ -196,7 +196,7 @@ export class FolderContextService {
       folderPath,
       folderName: path.basename(folderPath),
       kind: 'node',
-      summary: `This looks like a Node project. I found package.json with ${scriptNames.length} script${scriptNames.length === 1 ? '' : 's'}.`,
+      summary: `This looks like a web project. CLUI found a package.json with ${scriptNames.length} script${scriptNames.length === 1 ? '' : 's'}.`,
       details: info.hasNodeModules
         ? 'Dependencies appear to be present, so you can start or build right away.'
         : 'This folder is missing node_modules, so setup comes first.',
@@ -216,8 +216,8 @@ export class FolderContextService {
         id: 'python:start:django',
         type: 'run',
         kind: 'start',
-        label: 'Start application',
-        description: 'Run the Django development server.',
+        label: 'Open the app',
+        description: 'Start the app on this computer so you can try it.',
         commandPreview: 'python3 manage.py runserver',
       });
     }
@@ -227,7 +227,7 @@ export class FolderContextService {
       type: 'run',
       kind: 'setup',
       label: 'Set up project',
-      description: 'Install this folder\'s Python dependencies.',
+      description: 'Download what this project needs to run.',
       commandPreview: setupCommand,
       confirm: {
         title: 'Set up project',
@@ -242,8 +242,8 @@ export class FolderContextService {
         id: 'python:check:pytest',
         type: 'run',
         kind: 'check',
-        label: 'Run checks',
-        description: 'Run the Python test suite with pytest.',
+        label: 'Check the project',
+        description: 'Look for problems in this project.',
         commandPreview: 'python3 -m pytest',
       });
     }
@@ -260,7 +260,7 @@ export class FolderContextService {
       folderPath,
       folderName: path.basename(folderPath),
       kind: 'python',
-      summary: `This looks like a Python project. I found ${markers}.`,
+      summary: `This looks like a Python project. CLUI found ${markers}.`,
       details: info.hasManagePy
         ? 'This folder looks like a Django app, so CLUI can start the dev server for you.'
         : 'CLUI can help with setup and checks, but it will only offer start actions when the entrypoint is obvious.',
@@ -277,8 +277,8 @@ export class FolderContextService {
         id: 'rust:start',
         type: 'run',
         kind: 'start',
-        label: 'Start application',
-        description: 'Run the main Rust binary in this folder.',
+        label: 'Open the app',
+        description: 'Start the app from this folder.',
         commandPreview: 'cargo run',
       });
     }
@@ -287,8 +287,8 @@ export class FolderContextService {
       id: 'rust:build',
       type: 'run',
       kind: 'build',
-      label: 'Build app',
-      description: 'Compile the project with Cargo.',
+      label: 'Build the app',
+      description: 'Create the finished version of the app.',
       commandPreview: 'cargo build',
     });
 
@@ -296,8 +296,8 @@ export class FolderContextService {
       id: 'rust:check:test',
       type: 'run',
       kind: 'check',
-      label: 'Run checks',
-      description: 'Run the Rust test suite.',
+      label: 'Check the project',
+      description: 'Look for problems in this project.',
       commandPreview: 'cargo test',
     });
 
@@ -325,7 +325,7 @@ export class FolderContextService {
     if (kind === 'media-heavy' && dominant) {
       summary = `This looks like a ${this.describeCategory(dominant)} folder with ${categoryCounts[dominant]} file${categoryCounts[dominant] === 1 ? '' : 's'}.`;
     } else if (kind === 'mixed' && total > 0) {
-      summary = `This folder has a mix of files. I found ${this.describeCounts(categoryCounts)}.`;
+      summary = `This folder has a mix of files. CLUI found ${this.describeCounts(categoryCounts)}.`;
     } else if (total === 0) {
       summary = 'This folder is mostly empty right now.';
     }
@@ -362,7 +362,7 @@ export class FolderContextService {
         id: `tool:${projectId}:${installed ? 'open' : 'install'}`,
         type: installed ? 'open-project' : 'install-project',
         kind: installed ? 'open-tool' : 'install-tool',
-        label: `${installed ? 'Open' : 'Install'} ${friendlyProjectName(tool.repo)}`,
+        label: `${installed ? 'Open' : 'Set up'} ${friendlyProjectName(tool.repo)}`,
         description: tool.why,
         icon: tool.icon || getToolIconForRepo(tool.repo),
         projectId,
@@ -522,15 +522,15 @@ export class FolderContextService {
   }
 
   private labelForNodeScript(name: string): string {
-    if (name === 'preview') return 'Preview app';
-    if (name === 'lint') return 'Run lint checks';
-    if (name === 'typecheck') return 'Run type checks';
-    if (name === 'check') return 'Run checks';
+    if (name === 'preview') return 'Preview the app';
+    if (name === 'lint') return 'Check code style';
+    if (name === 'typecheck') return 'Check for mistakes';
+    if (name === 'check') return 'Check the project';
     if (name.startsWith('package:')) {
       const target = name.split(':')[1];
       return `Package for ${friendlyProjectName(target)}`;
     }
-    if (name === 'package') return 'Package app';
+    if (name === 'package') return 'Package the app';
     if (name.startsWith('test:')) return `Run ${friendlyProjectName(name.split(':')[1])} tests`;
     return `Run ${friendlyProjectName(name)}`;
   }

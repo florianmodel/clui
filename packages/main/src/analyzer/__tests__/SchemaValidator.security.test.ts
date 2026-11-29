@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SchemaValidator, STEP_ID_PATTERN } from '../SchemaValidator.js';
+import { SchemaValidator, STEP_ID_PATTERN, sanitizeNumberScale } from '../SchemaValidator.js';
 import type { UISchema } from '@gui-bridge/shared';
 
 function schemaWithWorkflow(workflow: Partial<UISchema['workflows'][number]> & { id: string }): UISchema {
@@ -70,5 +70,25 @@ describe('SchemaValidator security gates', () => {
     );
     expect(dirty).toEqual(['bad']);
     expect(validator.findDangerousWorkflowIds(schemaWithWorkflow({ id: 'ok' }))).toEqual([]);
+  });
+});
+
+describe('number scale hints', () => {
+  const base = { type: 'number', min: 18, max: 28 };
+
+  it('keeps only known, well-typed fields and short plain labels', () => {
+    const clean = sanitizeNumberScale({
+      ...base,
+      scale: { percent: true, reversed: true, lowLabel: `Smaller‮ file`, highLabel: 'x'.repeat(200), onClick: 'alert(1)' },
+    });
+    expect(clean).toEqual({ percent: true, reversed: true, lowLabel: 'Smaller file', highLabel: 'x'.repeat(40) });
+  });
+
+  it('drops a scale on non-number steps or without a valid range', () => {
+    expect(sanitizeNumberScale({ type: 'text_input', min: 1, max: 2, scale: { percent: true } })).toBeNull();
+    expect(sanitizeNumberScale({ type: 'number', min: 5, max: 5, scale: { percent: true } })).toBeNull();
+    expect(sanitizeNumberScale({ type: 'number', scale: { percent: true } })).toBeNull();
+    expect(sanitizeNumberScale({ ...base, scale: 'percent' })).toBeNull();
+    expect(sanitizeNumberScale({ ...base, scale: { percent: 'true' } })).toEqual({});
   });
 });

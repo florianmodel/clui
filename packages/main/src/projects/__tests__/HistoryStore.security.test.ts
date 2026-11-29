@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clui-history-store-test-'));
 vi.mock('../../paths.js', () => ({ getProjectsDir: () => root }));
 
-import { HistoryStore } from '../HistoryStore.js';
+import { HistoryStore, sanitizeRunInputs } from '../HistoryStore.js';
 
 afterEach(() => {
   for (const entry of fs.readdirSync(root)) fs.rmSync(path.join(root, entry), { recursive: true, force: true });
@@ -43,5 +43,38 @@ describe('HistoryStore security', () => {
     expect(store.list('owner--repo')[0]?.id).toBe('run-1');
     store.clear('owner--repo');
     expect(store.list('owner--repo')).toHaveLength(0);
+  });
+
+  it('keeps only bounded primitive inputs when writing', () => {
+    const store = new HistoryStore();
+    const inputs = {
+      ok: 'x', n: 3, b: true, files: ['/a', '/b'],
+      'bad key!': 'x', '__proto__': 'x', obj: { a: 1 }, nested: [['x']], mixed: ['a', 1],
+      huge: 'y'.repeat(5000), many: Array.from({ length: 51 }, () => 'a'), nan: Number.NaN, nul: null,
+    };
+    store.append('owner--repo', { ...record, inputs: inputs as never });
+    expect(store.list('owner--repo')[0]?.inputs).toEqual({ ok: 'x', n: 3, b: true, files: ['/a', '/b'] });
+  });
+
+  it('caps the number of input keys', () => {
+    const many: Record<string, string> = {};
+    for (let i = 0; i < 100; i++) many[`k${i}`] = 'v';
+    expect(Object.keys(sanitizeRunInputs(many) ?? {})).toHaveLength(32);
+  });
+
+  it('sanitizes inputs again when reading a tampered history file', () => {
+    const store = new HistoryStore();
+    store.append('owner--repo', record);
+    const file = path.join(root, 'owner--repo', 'history.json');
+    fs.writeFileSync(file, JSON.stringify([{ ...record, inputs: { a: 'ok', b: { x: 1 }, 'c d': 'x', e: 'z'.repeat(9000) } }, 'junk', null]));
+    const list = store.list('owner--repo');
+    expect(list).toHaveLength(1);
+    expect(list[0]?.inputs).toEqual({ a: 'ok' });
+  });
+
+  it('drops inputs that are not an object', () => {
+    expect(sanitizeRunInputs('x')).toBeUndefined();
+    expect(sanitizeRunInputs([1, 2])).toBeUndefined();
+    expect(sanitizeRunInputs(null)).toBeUndefined();
   });
 });

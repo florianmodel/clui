@@ -79,11 +79,12 @@ export class ManagedToolStore {
    * Download, verify and install `entry`. Returns the installed binary path.
    * `key` (usually the project id) lets `cancel` reach this download.
    */
-  async install(entry: ManagedToolEntry, key: string, onLog: (message: string) => void = () => {}): Promise<string> {
+  async install(entry: ManagedToolEntry, key: string, onLog: (message: string) => void = () => {}, options: { force?: boolean } = {}): Promise<string> {
     const asset = this.target ? entry.assets[this.target] : undefined;
     if (!this.target || !asset) throw new Error(`${entry.binary} cannot be downloaded for this computer`);
     const destination = this.binaryPath(entry);
-    if (this.isInstalled(entry)) return destination;
+    // `force` is a repair: the same pinned, verified download replaces the file.
+    if (this.isInstalled(entry) && !options.force) return destination;
     if (this.active.has(key)) throw new Error('A download for this tool is already running');
 
     const controller = new AbortController();
