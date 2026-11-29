@@ -9,9 +9,10 @@ interface Props {
   needs: 'runtime' | 'apikey';
   theme: 'dark' | 'light';
   onComplete: () => void;
+  onOpenExport?: () => void;
 }
 
-export function SetupScreen({ needs, theme, onComplete }: Props) {
+export function SetupScreen({ needs, theme, onComplete, onOpenExport }: Props) {
   const [tab, setTab] = useState<Tab>(needs);
   const [dockerStatus, setDockerStatus] = useState<'checking' | 'ok' | 'error'>('checking');
   const [dockerInstalled, setDockerInstalled] = useState<boolean | null>(null); // null = unknown
@@ -228,6 +229,13 @@ export function SetupScreen({ needs, theme, onComplete }: Props) {
         <div style={styles.headline}>Let's get you set up</div>
         <div style={styles.sub}>Takes about 2 minutes</div>
 
+        {onOpenExport && (
+          <div style={styles.exportPrompt}>
+            <span>Need a Windows .exe?</span>
+            <button type="button" style={styles.linkBtn} onClick={onOpenExport}>Get a Windows executable →</button>
+          </div>
+        )}
+
         {/* Tabs */}
         <div style={styles.tabs}>
           <button
@@ -375,6 +383,7 @@ const styles: Record<string, React.CSSProperties> = {
   logoText: { fontSize: 20, fontWeight: 800, color: 'var(--text)', letterSpacing: '-0.03em' },
   headline: { fontSize: 22, fontWeight: 700, color: 'var(--text)', textAlign: 'center' as const, marginTop: 4 },
   sub: { fontSize: 13, color: 'var(--text-muted)', textAlign: 'center' as const, marginTop: -12 },
+  exportPrompt: { display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 6, marginTop: -8, fontSize: 12, color: 'var(--text-muted)' },
   tabs: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0 },
   tab: {
     display: 'flex', alignItems: 'center', gap: 6,

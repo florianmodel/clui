@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import type { ArtifactExportAPI, ExportJob, SourceBuildAPI } from '@gui-bridge/shared';
 import {
   IPCChannel,
   type DockerBuildRequest,
@@ -119,6 +120,8 @@ let lastDroppedPaths: string[] = [];
 // ── Type-safe API exposed to the renderer via contextBridge. ──────────────────
 // contextIsolation: true — renderer cannot access Node APIs directly.
 export interface ElectronAPI {
+  sourceBuilds: SourceBuildAPI;
+  exports: ArtifactExportAPI;
   app: {
     getDesktopPath: () => Promise<string>;
     notify: (req: AppNotifyRequest) => Promise<void>;
@@ -224,6 +227,29 @@ export interface ElectronAPI {
 }
 
 const api: ElectronAPI = {
+  sourceBuilds: {
+    settings: () => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_SETTINGS),
+    configure: (req) => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_CONFIGURE, req),
+    start: (req) => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_START, req),
+    list: () => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_LIST),
+    refresh: (req) => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_REFRESH, req),
+    cancel: (req) => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_CANCEL, req),
+    openRun: (req) => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_OPEN_RUN, req),
+    saveWorkflow: () => ipcRenderer.invoke(IPCChannel.SOURCE_BUILD_SAVE_WORKFLOW),
+  },
+  exports: {
+    inspect: (req) => ipcRenderer.invoke(IPCChannel.EXPORT_INSPECT, req),
+    start: (req) => ipcRenderer.invoke(IPCChannel.EXPORT_START, req),
+    get: (req) => ipcRenderer.invoke(IPCChannel.EXPORT_GET, req),
+    list: () => ipcRenderer.invoke(IPCChannel.EXPORT_LIST),
+    cancel: (req) => ipcRenderer.invoke(IPCChannel.EXPORT_CANCEL, req),
+    save: (req) => ipcRenderer.invoke(IPCChannel.EXPORT_SAVE, req),
+    onProgress: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, job: ExportJob) => callback(job);
+      ipcRenderer.on(IPCChannel.EXPORT_PROGRESS, listener);
+      return () => { ipcRenderer.removeListener(IPCChannel.EXPORT_PROGRESS, listener); };
+    },
+  },
   app: {
     getDesktopPath: () => ipcRenderer.invoke(IPCChannel.APP_GET_PATH, 'desktop'),
     notify: (req: AppNotifyRequest) => ipcRenderer.invoke(IPCChannel.APP_NOTIFY, req),

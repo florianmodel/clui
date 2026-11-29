@@ -19,6 +19,11 @@ export function getProjectsDir(): string {
   return path.join(getUserDataDir(), 'projects');
 }
 
+/** Export jobs are separate from installed projects and never routed to executors. */
+export function getExportsDir(): string {
+  return path.join(getUserDataDir(), 'exports');
+}
+
 export function getConfigPath(): string {
   return path.join(getUserDataDir(), 'config.json');
 }

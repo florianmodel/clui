@@ -2,6 +2,8 @@
 // Matches the ElectronAPI interface in packages/main/src/preload.ts.
 
 import type {
+  ArtifactExportAPI,
+  SourceBuildAPI,
   DockerBuildRequest,
   DockerBuildResponse,
   DockerHealthResponse,
@@ -97,6 +99,8 @@ import type {
 declare global {
   interface Window {
     electronAPI: {
+      sourceBuilds: SourceBuildAPI;
+      exports: ArtifactExportAPI;
       app: {
         getDesktopPath: () => Promise<string>;
         notify: (req: AppNotifyRequest) => Promise<void>;

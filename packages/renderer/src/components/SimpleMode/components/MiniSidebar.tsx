@@ -14,12 +14,14 @@ interface Props {
   activeProjectId?: string;
   isFinderActive?: boolean;
   isVoiceActive?: boolean;
+  isExportActive?: boolean;
   onSelectProject: (projectId: string) => void;
   onUninstall: (projectId: string) => void;
   onNewTool: () => void;
   onOpenFinder: () => void;
   onOpenVoice: () => void;
   onOpenSettings: () => void;
+  onOpenExport: () => void;
 }
 
 function getToolIcon(repo: string): string {
@@ -38,7 +40,7 @@ function friendlyName(repo: string): string {
   return repo.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-export function MiniSidebar({ projects, backgroundInstalls, activeProjectId, isFinderActive, isVoiceActive, onSelectProject, onUninstall, onNewTool, onOpenFinder, onOpenVoice, onOpenSettings }: Props) {
+export function MiniSidebar({ projects, backgroundInstalls, activeProjectId, isFinderActive, isVoiceActive, isExportActive, onSelectProject, onUninstall, onNewTool, onOpenFinder, onOpenVoice, onOpenSettings, onOpenExport }: Props) {
   const [hovered, setHovered] = useState(false);
   const [hoveredProjectId, setHoveredProjectId] = useState<string | null>(null);
 
@@ -77,6 +79,16 @@ export function MiniSidebar({ projects, backgroundInstalls, activeProjectId, isF
       >
         <span style={styles.btnIcon}>+</span>
         {hovered && <span style={styles.btnLabel}>Add a tool</span>}
+      </button>
+
+      <button
+        type="button"
+        style={{ ...styles.sidebarBtn, ...(hovered ? styles.sidebarBtnExpanded : {}), ...(isExportActive ? styles.sidebarBtnActive : {}) }}
+        onClick={onOpenExport}
+        title="Windows export"
+      >
+        <span style={styles.btnIcon}>▣</span>
+        {hovered && <span style={styles.btnLabel}>Windows export</span>}
       </button>
 
       <button type="button" style={{ ...styles.sidebarBtn, ...(hovered ? styles.sidebarBtnExpanded : {}), ...(isVoiceActive ? styles.sidebarBtnActive : {}) }} onClick={onOpenVoice} title="Transcribe">

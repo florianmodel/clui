@@ -15,6 +15,7 @@ import { SimpleSettings } from './components/SimpleSettings.js';
 import { TranscriptionScreen } from './screens/TranscriptionScreen.js';
 import { CompatibilityScreen } from './screens/CompatibilityScreen.js';
 import { WebAppScreen } from './screens/WebAppScreen.js';
+import { ExportScreen } from './screens/ExportScreen.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -43,7 +44,8 @@ type Screen =
   | { type: 'guided'; projectId: string; schema: UISchema; schemaSource?: string; initialValues?: Record<string, unknown>; contextHint?: { title: string; description: string }; backTo?: BackTarget }
   | { type: 'result'; projectId: string; schema: UISchema; schemaSource?: string; outputFiles: string[]; logs: ExecLogEvent[]; initialValues?: Record<string, unknown>; contextHint?: { title: string; description: string }; backTo?: BackTarget }
   | { type: 'settings' }
-  | { type: 'voice' };
+  | { type: 'voice' }
+  | { type: 'export' };
 
 interface Props {
   theme: 'dark' | 'light';
@@ -219,12 +221,13 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
   }, [openProject]);
 
   // ── Render ────────────────────────────────────────────────────────────
-  if (setupNeeds !== null) {
+  if (setupNeeds !== null && screen.type !== 'export') {
     return (
       <SetupScreen
         needs={setupNeeds}
         theme={theme}
         onComplete={() => checkSetup()}
+        onOpenExport={() => setScreen({ type: 'export' })}
       />
     );
   }
@@ -253,6 +256,8 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
           onNewTool={() => setScreen({ type: 'welcome' })}
           onOpenFinder={() => setScreen({ type: 'finderHome' })}
           onOpenVoice={() => setScreen({ type: 'voice' })}
+          isExportActive={screen.type === 'export'}
+          onOpenExport={() => setScreen({ type: 'export' })}
           onOpenSettings={() => setShowSettings(true)}
         />
 
@@ -267,6 +272,8 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
           )}
 
           {screen.type === 'voice' && <TranscriptionScreen />}
+
+          {screen.type === 'export' && <ExportScreen onBack={() => setScreen({ type: 'welcome' })} />}
 
           {screen.type === 'discovery' && (
             <DiscoveryScreen

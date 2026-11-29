@@ -134,6 +134,7 @@ import {
 } from '../finder/index.js';
 import { errorLogger } from '../ErrorLogger.js';
 import { VoiceServiceClient } from '../voice/index.js';
+import { assertMainFrameSender, confirmExecutionConsent, rejectLegacyLowLevelExecution, rejectUnmanagedFileCopy, requiresExecutionConsent } from './security.js';
 
 /** Instantiate the correct LLM client based on config. Returns MockLLMClient if no key. */
 function makeLLMClient(config: AppConfig): ILLMClient {
@@ -343,7 +344,6 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     },
   });
   let activeWebView: { projectId: string; view: WebContentsView; url: string } | null = null;
-
   const safeWebBounds = (bounds: WebViewBounds): Electron.Rectangle => {
     const win = getWindow();
     const content = win?.getContentBounds() ?? { width: 0, height: 0 };
@@ -444,7 +444,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   // ── docker:build ───────────────────────────────────────────────────────
   ipcMain.handle(
     IPCChannel.DOCKER_BUILD,
-    async (_event, req: DockerBuildRequest): Promise<DockerBuildResponse> => {
+    async (event, req: DockerBuildRequest): Promise<DockerBuildResponse> => {
+      assertMainFrameSender(event, getWindow());
       const runId = `build:${req.tag}`;
       // Check if image already exists — skip build if so
       const exists = await docker.imageExists(req.tag);
@@ -482,79 +483,15 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   // ── exec:run ───────────────────────────────────────────────────────────
   ipcMain.handle(
     IPCChannel.EXEC_RUN,
-    async (_event, req: ExecRunRequest): Promise<ExecRunResponse> => {
-      const win = getWindow();
-      if (activeExecutor) {
-        return {
-          ok: false,
-          error: `A run is already in progress${activeRunId ? ` (${activeRunId})` : ''}.`,
-        };
-      }
-
-      const runId = randomUUID();
-
-      // Create temp output dir
-      const outputDir = req.outputDir ?? docker.createTempDir('output');
-
-      // Create temp input dir and copy input files into it
-      let inputDir: string | undefined;
-      let ownedInput = false;
-      if (req.inputFiles && req.inputFiles.length > 0) {
-        inputDir = docker.createTempDir('input');
-        ownedInput = true;
-        for (const src of req.inputFiles) {
-          const dest = path.join(inputDir, path.basename(src));
-          fs.copyFileSync(src, dest);
-        }
-      } else if (req.inputDir) {
-        inputDir = req.inputDir;
-      }
-      // else: no input dir — command generates its own input (e.g. lavfi test source)
-
-      const sendLog = (stream: 'stdout' | 'stderr' | 'system', line: string) => {
-        const event: ExecLogEvent = { runId, stream, line, timestamp: Date.now() };
-        win?.webContents.send(IPCChannel.EXEC_LOG, event);
-      };
-
-      const executor = new DockerExecutor(docker, req.image);
-      activeExecutor = executor;
-      activeRunId = runId;
-
-      void (async () => {
-        try {
-          const result = await docker.runCommand(
-            req.image,
-            req.command,
-            { inputDir, outputDir, env: req.env },
-            sendLog,
-          );
-
-          const complete: ExecCompleteEvent = {
-            runId,
-            exitCode: result.exitCode,
-            outputFiles: result.outputFiles,
-            error: result.error,
-          };
-          win?.webContents.send(IPCChannel.EXEC_COMPLETE, complete);
-        } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err);
-          sendLog('system', `Error: ${msg}`);
-          const complete: ExecCompleteEvent = { runId, exitCode: -1, outputFiles: [], error: msg };
-          win?.webContents.send(IPCChannel.EXEC_COMPLETE, complete);
-        } finally {
-          if (ownedInput && inputDir) docker.removeTempDir(inputDir);
-          activeExecutor = null;
-          activeRunId = null;
-          // outputDir is intentionally kept so the renderer can open files
-        }
-      })();
-
-      return { ok: true, runId };
+    async (event, _req: ExecRunRequest): Promise<ExecRunResponse> => {
+      assertMainFrameSender(event, getWindow());
+      rejectLegacyLowLevelExecution();
     },
   );
 
   // ── exec:cancel ────────────────────────────────────────────────────────
-  ipcMain.handle(IPCChannel.EXEC_CANCEL, async (): Promise<void> => {
+  ipcMain.handle(IPCChannel.EXEC_CANCEL, async (event): Promise<void> => {
+    assertMainFrameSender(event, getWindow());
     if (activeExecutor) {
       await activeExecutor.cancel();
     } else {
@@ -597,8 +534,9 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   );
 
   // ── file:copy ──────────────────────────────────────────────────────────
-  ipcMain.handle(IPCChannel.FILE_COPY, async (_event, req: FileCopyRequest): Promise<void> => {
-    fs.copyFileSync(req.src, req.dest);
+  ipcMain.handle(IPCChannel.FILE_COPY, async (event, _req: FileCopyRequest): Promise<void> => {
+    assertMainFrameSender(event, getWindow());
+    rejectUnmanagedFileCopy();
   });
 
   // ── file:showInFinder ──────────────────────────────────────────────────
@@ -631,7 +569,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   // routes to the right executor (Docker or Native), streams logs.
   ipcMain.handle(
     IPCChannel.EXEC_SCHEMA_RUN,
-    async (_event, req: ExecSchemaRunRequest): Promise<ExecRunResponse> => {
+    async (event, req: ExecSchemaRunRequest): Promise<ExecRunResponse> => {
+      assertMainFrameSender(event, getWindow());
       const win = getWindow();
       const startedAt = Date.now();
       if (activeExecutor) {
@@ -681,36 +620,61 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
         return { ok: false, error: `Workflow rejected: ${msg}` };
       }
 
-      const resolvedExecution = resolveExecution(req.workflow, req.inputs);
-      const builtCommand = resolvedExecution.preview || buildCommand(req.workflow, req.inputs) || describeExecution(req.workflow);
-      sendLog('system', `Command: ${builtCommand}`);
+      let resolvedExecution: ReturnType<typeof resolveExecution>;
+      let builtCommand: string;
+      let selectedPaths: string[];
+      let selectedPathLines: string[];
+      try {
+        resolvedExecution = resolveExecution(req.workflow, req.inputs);
+        builtCommand = resolvedExecution.preview || buildCommand(req.workflow, req.inputs) || describeExecution(req.workflow);
+        selectedPaths = [
+          ...resolvedExecution.inputBindings.flatMap((binding) => binding.sourcePaths),
+          ...(req.outputDir ? [req.outputDir] : []),
+        ];
+        selectedPathLines = [
+          ...resolvedExecution.inputBindings.flatMap((binding) => binding.sourcePaths.map((value) => `  • Read: ${value}`)),
+          ...(req.outputDir ? [`  • Write: ${req.outputDir}`] : []),
+        ];
+        sendLog('system', `Command: ${builtCommand}`);
+      } catch (error: unknown) {
+        activeExecutor = null;
+        activeRunId = null;
+        return { ok: false, error: `Workflow could not be resolved: ${error instanceof Error ? error.message : String(error)}` };
+      }
 
       // Dangerous shell constructs (rm/curl|sh, backticks, etc.) require an
       // explicit per-run confirmation in a native dialog — warnings alone are
       // not a security boundary.
       const dangerousIds = schemaValidator.findDangerousWorkflowIds({ workflows: [req.workflow] });
-      if (dangerousIds.includes(req.workflow.id)) {
+      // Native execution is a host-code execution boundary. Every native
+      // workflow requires an explicit main-process confirmation, including
+      // workflows that do not match the shell-danger heuristic.
+      // Host paths are renderer-controlled values, including drag/drop paths.
+      // A single per-run native dialog is the capability grant; no path is
+      // copied or mounted until the user accepts it.
+      if (requiresExecutionConsent(executor.name, dangerousIds.includes(req.workflow.id), selectedPaths)) {
         const winForDialog = getWindow();
         if (!winForDialog || winForDialog.isDestroyed()) {
           activeExecutor = null;
           activeRunId = null;
-          return { ok: false, error: 'Workflow uses powerful shell commands and could not be confirmed.' };
+          return { ok: false, error: 'Workflow execution could not be confirmed.' };
         }
-        const { response } = await dialog.showMessageBox(winForDialog, {
-          type: 'warning',
-          title: 'Powerful shell command',
-          message: `“${req.workflow.name}” contains powerful shell commands (for example file deletion or network access).`,
-          detail:
-            `It will run with your user permissions${executor.name === 'Native' ? ' directly on your Mac' : ' inside its local container'}:\n\n` +
-            builtCommand.slice(0, 600),
-          buttons: ['Run anyway', 'Cancel'],
-          defaultId: 1,
-          cancelId: 1,
-        });
-        if (response !== 0) {
+        try {
+          const confirmed = await confirmExecutionConsent(event, getWindow, {
+            executorName: executor.name,
+            workflowName: req.workflow.name,
+            command: builtCommand,
+            pathLines: selectedPathLines,
+          }, (window, options) => dialog.showMessageBox(window, options));
+          if (!confirmed) {
+            activeExecutor = null;
+            activeRunId = null;
+            return { ok: false, error: 'Run canceled.' };
+          }
+        } catch (error: unknown) {
           activeExecutor = null;
           activeRunId = null;
-          return { ok: false, error: 'Run canceled.' };
+          return { ok: false, error: error instanceof Error ? error.message : 'Run could not be confirmed.' };
         }
       }
 

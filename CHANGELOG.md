@@ -2,11 +2,20 @@
 
 ## Unreleased
 
+### Windows executable export
+
+- Added a Windows export screen, accessible without an AI key or Docker setup. Supported upstream releases currently include yt-dlp's `.exe` and ripgrep's portable ZIP.
+- Added bounded downloads, upstream SHA-256 comparison, static Windows x64 checks, ZIP path/size checks, persisted job history, cancellation, and native-dialog saves with provenance manifests. Exported binaries are never executed locally.
+- Added a user-owned GitHub Actions source-build pilot for pinned yt-dlp and fzf commits. It includes a fixed workflow, encrypted token settings, native dispatch confirmation, status/cancellation, and restart reconciliation. Final artifacts are published only after the workflow's Windows fixture job. Recipe revision 2 passed live Windows builds and fixtures for both documented source commits; see `docs/windows-builds.md`.
+- Added main-process security/lifecycle regression tests and a renderer test suite for export responses and source-build polling.
+
 ### Security hardening
 
 - **Schema execution gates.** Step ids are validated against a safe charset (`[A-Za-z0-9_-]{1,64}`) in `SchemaValidator` and re-checked at the executor boundary, closing a path-traversal vector where a hostile schema id could escape the `/input` sandbox directories. A new `findDangerousWorkflowIds()` check blocks persistence of AI-generated or refined schemas containing dangerous shell constructs (previously warnings only).
 - **Registry validation.** Community-registry templates are now run through the same schema validation and dangerous-construct gate as LLM output before being written to disk; invalid hits fall through to local generation instead of installing unverified commands.
 - **Per-run confirmation for powerful shell commands.** `exec:schema-run` re-validates every workflow at the execution boundary and shows a native warning dialog listing the exact command before running workflows that contain destructive or networked shell constructs.
+- **Host execution consent.** Every native workflow and every schema execution using renderer-selected input/output paths now requires one main-process dialog showing the complete resolved command and separate read/write paths. Cancellation, dialog errors, malformed resolution, and replaced renderer frames clear the active slot before any executor copy, mount, or spawn.
+- **Legacy IPC lockdown.** The low-level `exec:run` channel that accepted arbitrary Docker commands, mounts, and environment values is disabled, as is unmanaged `file:copy`; security-sensitive IPC also rejects guest frames and stale windows.
 - **Consent gate for web-app installs.** Installing a detected web application now requires an explicit dialog listing the repository npm scripts that will run with user permissions; declining aborts the installation.
 - **Path safety.** `HistoryStore` now resolves history files through prefix-checked project ids in the canonical userData projects directory (previously raw renderer-supplied ids could traverse anywhere, and data was written to the legacy `~/.gui-bridge` tree). Docker image build paths from the renderer are confined to the app root and projects directory.
 - **Secret handling.** `config:get` masks API keys to short previews so plaintext key material never crosses the IPC boundary; legacy plaintext `~/.gui-bridge/config.json` is deleted after migration and migrated configs are restricted to owner-only permissions immediately.

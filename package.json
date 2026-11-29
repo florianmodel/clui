@@ -12,6 +12,8 @@
     "dev": "npm run build -w packages/shared && npm run build -w packages/main && concurrently -k -n renderer,electron -c cyan,yellow \"npm run dev -w packages/renderer\" \"wait-on http://localhost:5173 && NODE_ENV=development electron .\"",
     "build": "npm run build -w packages/shared && npm run build -w packages/renderer && npm run build -w packages/main",
     "package:mac": "npm run build && electron-builder --mac",
+    "package:mac:dir": "npm run build && electron-builder --mac --dir",
+    "package:validate": "node scripts/validate-package.mjs",
     "package:linux": "npm run build && electron-builder --linux",
     "lint": "eslint \"packages/*/src/**/*.{ts,tsx}\""
   },
@@ -43,7 +45,7 @@
         }
       ],
       "category": "public.app-category.developer-tools",
-      "icon": "build/icon.icns"
+      "icon": "build/icon.png"
     },
     "linux": {
       "target": [

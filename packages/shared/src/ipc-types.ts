@@ -16,6 +16,21 @@ import type {
 } from './finder-types.js';
 
 export enum IPCChannel {
+  SOURCE_BUILD_SETTINGS = 'source-build:settings',
+  SOURCE_BUILD_CONFIGURE = 'source-build:configure',
+  SOURCE_BUILD_START = 'source-build:start',
+  SOURCE_BUILD_LIST = 'source-build:list',
+  SOURCE_BUILD_REFRESH = 'source-build:refresh',
+  SOURCE_BUILD_CANCEL = 'source-build:cancel',
+  SOURCE_BUILD_OPEN_RUN = 'source-build:open-run',
+  SOURCE_BUILD_SAVE_WORKFLOW = 'source-build:save-workflow',
+  EXPORT_INSPECT = 'export:inspect',
+  EXPORT_START = 'export:start',
+  EXPORT_GET = 'export:get',
+  EXPORT_LIST = 'export:list',
+  EXPORT_CANCEL = 'export:cancel',
+  EXPORT_SAVE = 'export:save',
+  EXPORT_PROGRESS = 'export:progress',
   // Docker — request/response via ipcMain.handle
   DOCKER_HEALTH = 'docker:health',
   DOCKER_BUILD = 'docker:build',
