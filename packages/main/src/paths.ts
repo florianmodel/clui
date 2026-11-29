@@ -33,6 +33,11 @@ export function getConfigPath(): string {
   return path.join(getUserDataDir(), 'config.json');
 }
 
+/** Local encryption key for secrets on builds that cannot use the Keychain quietly. */
+export function getSecretKeyPath(): string {
+  return path.join(getUserDataDir(), 'secret.key');
+}
+
 export function getFinderRecentsPath(): string {
   return path.join(getUserDataDir(), 'finder-recents.json');
 }

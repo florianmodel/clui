@@ -1,15 +1,22 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { safeStorage } from 'electron';
+import { app, safeStorage } from 'electron';
 import type { AppConfig } from '@gui-bridge/shared';
-import { getConfigPath } from '../paths.js';
+import { getConfigPath, getSecretKeyPath } from '../paths.js';
+import { SecretVault, shouldUseKeychain } from './SecretVault.js';
 import { hasLLMKey, SECRET_CONFIG_FIELDS } from './llm-config.js';
 
 /**
  * Persists app configuration to disk.
  *
- * API keys are encrypted with Electron safeStorage (macOS Keychain / Windows
- * Credential Manager / Linux Secret Service) before being written to the JSON
+ * API keys are encrypted by SecretVault before being written to the JSON
+ * config file: with Electron safeStorage (macOS Keychain / Windows Credential
+ * Manager / Linux Secret Service) where that works silently, and with a local
+ * owner-only key file on macOS builds without a Developer ID signature, where
+ * the Keychain would ask for the login password on every launch.
+ *
+ * (Older description, still true for the safeStorage backend:)
+ * API keys are encrypted with Electron safeStorage before being written to the JSON
  * config file. The stored values are base64-encoded ciphertext — they are
  * useless without access to the OS credential store on the same machine.
  *
@@ -24,6 +31,11 @@ import { hasLLMKey, SECRET_CONFIG_FIELDS } from './llm-config.js';
 export class ConfigManager {
   private configPath: string;
   private cachedConfig: AppConfig | null = null;
+  private vault: SecretVault | null = null;
+  /** Set while reading when a secret is stored in the other backend's format. */
+  private needsResave = false;
+  /** A secret bundle that could not be read (e.g. Keychain access denied); kept so a later write does not destroy it. */
+  private unreadableSecrets: string | null = null;
 
   constructor() {
     this.configPath = getConfigPath();
@@ -34,7 +46,14 @@ export class ConfigManager {
     try {
       const content = fs.readFileSync(this.configPath, 'utf8');
       const raw = JSON.parse(content) as Record<string, unknown>;
+      this.needsResave = false;
       this.cachedConfig = this.decryptKeys(raw);
+      if (this.needsResave) {
+        // Move the secrets to the backend this build should use. On an
+        // unsigned app this is what ends the per-launch Keychain prompt.
+        this.needsResave = false;
+        try { this.persist(this.cachedConfig); } catch { /* retried on the next save */ }
+      }
       return { ...this.cachedConfig };
     } catch (err: unknown) {
       // Missing file = first run: cache the empty config. Any other error
@@ -51,13 +70,17 @@ export class ConfigManager {
   setConfig(updates: Partial<AppConfig>): void {
     const existing = this.getConfig();
     const updated = { ...existing, ...updates };
-    const encrypted = this.encryptKeys(updated);
+    this.persist(updated);
+    this.cachedConfig = updated;
+  }
+
+  private persist(config: AppConfig): void {
+    const encrypted = this.encryptKeys(config);
     const configDir = path.dirname(this.configPath);
     fs.mkdirSync(configDir, { recursive: true });
     const tmpPath = `${this.configPath}.${process.pid}.${Date.now()}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(encrypted, null, 2), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmpPath, this.configPath);
-    this.cachedConfig = updated;
     try {
       fs.chmodSync(this.configPath, 0o600);
     } catch {
@@ -83,7 +106,14 @@ export class ConfigManager {
       delete out[field];
       if (typeof value === 'string' && value !== '') secrets[field] = value;
     }
-    if (Object.keys(secrets).length > 0) out.encryptedSecrets = this.encrypt(JSON.stringify(secrets));
+    if (Object.keys(secrets).length > 0) {
+      out.encryptedSecrets = this.encrypt(JSON.stringify(secrets));
+      this.unreadableSecrets = null;
+    } else if (this.unreadableSecrets) {
+      // The stored keys could not be read this session; do not overwrite them
+      // with nothing just because an unrelated setting was saved.
+      out.encryptedSecrets = this.unreadableSecrets;
+    }
     return out;
   }
 
@@ -99,7 +129,9 @@ export class ConfigManager {
           if (typeof secrets[field] === 'string') out[field] = secrets[field];
         }
       } catch {
-        // Corrupted secret bundle: leave keys absent so the UI requests them again.
+        // Unreadable secret bundle: leave keys absent so the UI requests them again.
+        this.unreadableSecrets = bundled;
+        this.needsResave = false;
       }
       return out as AppConfig;
     }
@@ -114,34 +146,27 @@ export class ConfigManager {
     return out as AppConfig;
   }
 
+  private getVault(): SecretVault {
+    this.vault ??= new SecretVault({
+      keyPath: getSecretKeyPath(),
+      keychain: {
+        isAvailable: () => safeStorage.isEncryptionAvailable(),
+        encrypt: (plaintext) => safeStorage.encryptString(plaintext),
+        decrypt: (ciphertext) => safeStorage.decryptString(ciphertext),
+      },
+      useKeychain: shouldUseKeychain({ platform: process.platform, isPackaged: app.isPackaged, execPath: process.execPath }),
+    });
+    return this.vault;
+  }
+
   private encrypt(plaintext: string): string {
-    if (safeStorage.isEncryptionAvailable()) {
-      try {
-        const buf = safeStorage.encryptString(plaintext);
-        return 'enc:' + buf.toString('base64');
-      } catch {
-        // Fall through to plaintext fallback
-      }
-    }
-    return 'plain:' + plaintext;
+    return this.getVault().seal(plaintext);
   }
 
   private decrypt(stored: string): string {
-    if (stored.startsWith('enc:')) {
-      try {
-        const buf = Buffer.from(stored.slice(4), 'base64');
-        return safeStorage.decryptString(buf);
-      } catch {
-        // Corrupted ciphertext — return empty so the user is prompted to re-enter
-        return '';
-      }
-    }
-    if (stored.startsWith('plain:')) {
-      return stored.slice(6);
-    }
-    // Legacy plaintext value (no prefix) — return as-is.
-    // It will be re-encrypted on the next setConfig() call.
-    return stored;
+    const opened = this.getVault().open(stored);
+    if (opened.needsResave) this.needsResave = true;
+    return opened.value;
   }
 }
 
