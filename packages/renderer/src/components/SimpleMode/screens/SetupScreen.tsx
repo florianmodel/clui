@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import type { LLMProvider } from '@gui-bridge/shared';
 
 type Tab = 'runtime' | 'apikey';
 
@@ -19,7 +20,7 @@ export function SetupScreen({ needs, theme, onComplete, onOpenExport }: Props) {
   const [hasHomebrew, setHasHomebrew] = useState<boolean | null>(null);
 
   // API key state
-  const [provider, setProvider] = useState<'anthropic' | 'openai'>('anthropic');
+  const [provider, setProvider] = useState<LLMProvider>('openrouter');
   const [apiKey, setApiKey] = useState('');
   const [validating, setValidating] = useState(false);
   const [validateMsg, setValidateMsg] = useState('');
@@ -101,6 +102,8 @@ export function SetupScreen({ needs, theme, onComplete, onOpenExport }: Props) {
     setSaving(true);
     if (provider === 'anthropic') {
       await window.electronAPI.config.set({ anthropicApiKey: key, llmProvider: 'anthropic', mockMode: false });
+    } else if (provider === 'openrouter') {
+      await window.electronAPI.config.set({ openrouterApiKey: key, llmProvider: 'openrouter', mockMode: false });
     } else {
       await window.electronAPI.config.set({ openaiApiKey: key, llmProvider: 'openai', mockMode: false });
     }
@@ -120,6 +123,12 @@ export function SetupScreen({ needs, theme, onComplete, onOpenExport }: Props) {
       placeholder: 'sk-proj-…',
       url: 'https://platform.openai.com/api-keys',
       steps: ['Go to platform.openai.com', 'Create an account or sign in', 'Go to API Keys', 'Click "Create new secret key" and copy it'],
+    },
+    openrouter: {
+      name: 'OpenRouter',
+      placeholder: 'sk-or-v1-…',
+      url: 'https://openrouter.ai/keys',
+      steps: ['Go to openrouter.ai', 'Create an account or sign in', 'Add credits, then go to Keys', 'Click "Create Key" and copy it'],
     },
   };
 
@@ -288,11 +297,22 @@ export function SetupScreen({ needs, theme, onComplete, onOpenExport }: Props) {
           <div style={styles.tabContent}>
             <div style={styles.tabTitle}>Connect your AI</div>
             <div style={styles.tabDesc}>
-              Choose your AI provider. Both work great.
+              Choose your AI provider. OpenRouter gives you one key for many models.
             </div>
 
             {/* Provider toggle */}
             <div style={styles.providerToggle}>
+              <button
+                type="button"
+                style={{ ...styles.providerBtn, ...(provider === 'openrouter' ? styles.providerBtnActive : {}) }}
+                onClick={() => { setProvider('openrouter'); setApiKey(''); setValidateMsg(''); }}
+              >
+                <span style={styles.providerEmoji}>🔀</span>
+                <div>
+                  <div style={styles.providerName}>OpenRouter</div>
+                  <div style={styles.providerSub}>many models</div>
+                </div>
+              </button>
               <button
                 type="button"
                 style={{ ...styles.providerBtn, ...(provider === 'anthropic' ? styles.providerBtnActive : {}) }}

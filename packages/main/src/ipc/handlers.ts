@@ -134,6 +134,9 @@ import {
 } from '../finder/index.js';
 import { errorLogger } from '../ErrorLogger.js';
 import { VoiceServiceClient } from '../voice/index.js';
+import { managedToolStore } from '../tools/index.js';
+import { setManagedBinDirProvider } from '../runtime/SystemPath.js';
+import { hasLLMKey, maskConfigSecrets, sanitizeConfigUpdate } from '../config/llm-config.js';
 import { assertMainFrameSender, confirmExecutionConsent, rejectLegacyLowLevelExecution, rejectUnmanagedFileCopy, requiresExecutionConsent } from './security.js';
 
 /** Instantiate the correct LLM client based on config. Returns MockLLMClient if no key. */
@@ -142,8 +145,14 @@ function makeLLMClient(config: AppConfig): ILLMClient {
   if (config.llmProvider === 'openai' && config.openaiApiKey) {
     return new OpenAIClient(config.openaiApiKey);
   }
+  if (config.llmProvider === 'openrouter' && config.openrouterApiKey) {
+    return OpenAIClient.forOpenRouter(config.openrouterApiKey, config.openrouterModel);
+  }
   if (config.anthropicApiKey) return new LLMClient(config.anthropicApiKey);
   if (config.openaiApiKey) return new OpenAIClient(config.openaiApiKey);
+  if (config.openrouterApiKey) {
+    return OpenAIClient.forOpenRouter(config.openrouterApiKey, config.openrouterModel);
+  }
   return new MockLLMClient();
 }
 
@@ -311,19 +320,11 @@ function resolveProjectDataPath(projectId: string, ...segments: string[]): strin
   throw new Error('Invalid project id.');
 }
 
-/** Replace API key values with short, non-reversible previews. */
-function maskConfigSecrets(config: AppConfig): AppConfig {
-  const maskKey = (value: string | undefined): string | undefined => {
-    if (!value) return value;
-    if (value.length <= 8) return '\u2022\u2022\u2022\u2022';
-    return `${value.slice(0, 3)}\u2026${value.slice(-4)}`;
-  };
-  return { ...config, anthropicApiKey: maskKey(config.anthropicApiKey), openaiApiKey: maskKey(config.openaiApiKey) };
-}
-
 export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void {
 
   const scriptsDir = getScriptsDir();
+  // Tools CLUI downloaded itself are searched before any system location.
+  setManagedBinDirProvider(() => managedToolStore().binDirs());
   const projectManager = new ProjectManager(docker, scriptsDir, {
     confirmWebAppScripts: async ({ repo, scripts }) => {
       const win = getWindow();
@@ -438,7 +439,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   // ── native:checkCapabilities ────────────────────────────────────────────
   ipcMain.handle(IPCChannel.NATIVE_CHECK_CAPABILITIES, async (): Promise<NativeCapabilities> => {
     const nativeMgr = new NativeInstallManager();
-    return nativeMgr.detectCapabilities();
+    return { ...(await nativeMgr.detectCapabilities()), hasManagedTools: managedToolStore().isSupportedPlatform() };
   });
 
   // ── docker:build ───────────────────────────────────────────────────────
@@ -803,7 +804,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
 
   // ── config:set ─────────────────────────────────────────────────────────
   ipcMain.handle(IPCChannel.CONFIG_SET, (_event, req: ConfigSetRequest): void => {
-    configManager.setConfig(req);
+    configManager.setConfig(sanitizeConfigUpdate(req));
   });
 
   // ── config:validateKey ─────────────────────────────────────────────────
@@ -811,6 +812,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     IPCChannel.CONFIG_VALIDATE_KEY,
     async (_event, req: ValidateKeyRequest): Promise<ValidateKeyResponse> => {
       if (req.provider === 'openai') return OpenAIClient.validateKey(req.apiKey);
+      if (req.provider === 'openrouter') return OpenAIClient.validateOpenRouterKey(req.apiKey);
       return LLMClient.validateKey(req.apiKey);
     },
   );
@@ -830,7 +832,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
       try {
         const config = configManager.getConfig();
 
-        if (!config.anthropicApiKey && !config.openaiApiKey && !config.mockMode) {
+        if (!hasLLMKey(config) && !config.mockMode) {
           return { ok: false, error: 'No API key configured. Please add your API key in settings.' };
         }
 
@@ -891,7 +893,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     async (_event, req: ExecAutofixRequest): Promise<ExecAutofixResponse> => {
       const config = configManager.getConfig();
 
-      if (config.mockMode || (!config.anthropicApiKey && !config.openaiApiKey)) {
+      if (config.mockMode || !hasLLMKey(config)) {
         return { ok: false, error: 'Auto-fix requires an API key. Add one in Settings.' };
       }
 
@@ -1416,7 +1418,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     async (_event, req: ProjectImproveRequest): Promise<ProjectImproveResponse> => {
       const config = configManager.getConfig();
 
-      if (!config.anthropicApiKey && !config.openaiApiKey && !config.mockMode) {
+      if (!hasLLMKey(config) && !config.mockMode) {
         return { ok: false, error: 'No API key configured. Add one in Settings.' };
       }
 
@@ -1458,7 +1460,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
       const win = getWindow();
       const config = configManager.getConfig();
 
-      if (!config.anthropicApiKey && !config.openaiApiKey && !config.mockMode) {
+      if (!hasLLMKey(config) && !config.mockMode) {
         return { ok: false, error: 'No API key configured.' };
       }
 
@@ -1484,7 +1486,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     async (_event, req: WorkflowAddRequest): Promise<WorkflowAddResponse> => {
       const config = configManager.getConfig();
 
-      if (!config.anthropicApiKey && !config.openaiApiKey && !config.mockMode) {
+      if (!hasLLMKey(config) && !config.mockMode) {
         return { ok: false, error: 'No API key configured. Add one in Settings.' };
       }
 
@@ -1543,7 +1545,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     async (_event, req: GithubRecommendRequest): Promise<GithubRecommendResponse> => {
       const config = configManager.getConfig();
 
-      if (!config.anthropicApiKey && !config.openaiApiKey && !config.mockMode) {
+      if (!hasLLMKey(config) && !config.mockMode) {
         return { ok: false, error: 'No API key configured. Add one in Settings.' };
       }
 
@@ -1598,7 +1600,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     async (_event, req: WorkflowFillRequest): Promise<WorkflowFillResponse> => {
       const config = configManager.getConfig();
 
-      if (!config.anthropicApiKey && !config.openaiApiKey && !config.mockMode) {
+      if (!hasLLMKey(config) && !config.mockMode) {
         return { ok: false, error: 'No API key configured. Add one in Settings.' };
       }
 
@@ -1661,7 +1663,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
       const win = getWindow();
       const config = configManager.getConfig();
 
-      if (!config.anthropicApiKey && !config.openaiApiKey && !config.mockMode) {
+      if (!hasLLMKey(config) && !config.mockMode) {
         return { ok: false, error: 'No API key configured. Add one in Settings.' };
       }
 

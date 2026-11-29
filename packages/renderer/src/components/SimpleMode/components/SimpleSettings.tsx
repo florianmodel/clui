@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import type { AppConfig } from '@gui-bridge/shared';
+import { DEFAULT_OPENROUTER_MODEL } from '@gui-bridge/shared';
+import type { AppConfig, LLMProvider } from '@gui-bridge/shared';
 import { FeedbackSection } from '../../common/FeedbackSection.js';
 
 interface Props {
@@ -9,7 +10,17 @@ interface Props {
   onSwitchToClassic: () => void;
 }
 
-type Provider = 'anthropic' | 'openai';
+type Provider = LLMProvider;
+
+const PROVIDERS: Record<Provider, {
+  label: string; icon: string; keyField: 'anthropicApiKey' | 'openaiApiKey' | 'openrouterApiKey';
+  placeholder: string; docsUrl: string; docsLabel: string;
+}> = {
+  anthropic: { label: 'Anthropic', icon: '🟣', keyField: 'anthropicApiKey', placeholder: 'sk-ant-api03-…', docsUrl: 'https://console.anthropic.com/settings/keys', docsLabel: 'Claude' },
+  openai: { label: 'OpenAI', icon: '🟢', keyField: 'openaiApiKey', placeholder: 'sk-proj-…', docsUrl: 'https://platform.openai.com/api-keys', docsLabel: 'ChatGPT' },
+  openrouter: { label: 'OpenRouter', icon: '🔀', keyField: 'openrouterApiKey', placeholder: 'sk-or-v1-…', docsUrl: 'https://openrouter.ai/keys', docsLabel: 'OpenRouter' },
+};
+const PROVIDER_ORDER: Provider[] = ['anthropic', 'openai', 'openrouter'];
 type KeyState = 'idle' | 'validating' | 'valid' | 'invalid';
 
 export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassic }: Props) {
@@ -20,6 +31,8 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
   const [keyError, setKeyError] = useState('');
   const [dockerStatus, setDockerStatus] = useState<'checking' | 'ok' | 'error'>('checking');
   const [saved, setSaved] = useState(false);
+  const [model, setModel] = useState('');
+  const [modelMsg, setModelMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     loadConfig();
@@ -32,7 +45,8 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
     const prov = (res.config.llmProvider as Provider) ?? 'anthropic';
     setProvider(prov);
     // Show masked hint if key exists but don't expose it
-    const hasKey = prov === 'anthropic' ? !!res.config.anthropicApiKey : !!res.config.openaiApiKey;
+    setModel(res.config.openrouterModel ?? '');
+    const hasKey = !!res.config[PROVIDERS[prov].keyField];
     if (hasKey) {
       setApiKey(''); // keep blank — user only edits if they want to change
       setKeyState('valid');
@@ -60,8 +74,7 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
 
     // Save to config
     const update: Partial<AppConfig> = { llmProvider: provider };
-    if (provider === 'anthropic') update.anthropicApiKey = trimmed;
-    else update.openaiApiKey = trimmed;
+    update[PROVIDERS[provider].keyField] = trimmed;
 
     await window.electronAPI.config.set(update as Parameters<typeof window.electronAPI.config.set>[0]);
     setKeyState('valid');
@@ -71,23 +84,41 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
     loadConfig();
   }
 
-  function handleProviderChange(p: Provider) {
+  async function handleProviderChange(p: Provider) {
     setProvider(p);
     setApiKey('');
-    setKeyState('idle');
     setKeyError('');
+    setModelMsg(null);
+    // Switching to a provider that already has a key makes it the active one.
+    if (config?.[PROVIDERS[p].keyField]) {
+      setKeyState('valid');
+      await window.electronAPI.config.set({ llmProvider: p });
+      setConfig((prev) => (prev ? { ...prev, llmProvider: p } : prev));
+    } else {
+      setKeyState('idle');
+    }
+  }
+
+  async function handleSaveModel() {
+    setModelMsg(null);
+    try {
+      await window.electronAPI.config.set({ openrouterModel: model.trim() });
+      setModelMsg({ ok: true, text: model.trim() ? 'Model saved' : 'Using the default model' });
+      loadConfig();
+    } catch (err: unknown) {
+      const text = err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'Could not save the model';
+      setModelMsg({ ok: false, text });
+    }
   }
 
   function openKeyDocs() {
-    const url = provider === 'anthropic'
-      ? 'https://console.anthropic.com/settings/keys'
-      : 'https://platform.openai.com/api-keys';
-    window.electronAPI.app.openExternal(url);
+    window.electronAPI.app.openExternal(PROVIDERS[provider].docsUrl);
   }
 
   const existingProvider = (config?.llmProvider as Provider) ?? 'anthropic';
-  const hasAnthropicKey = !!config?.anthropicApiKey;
-  const hasOpenAIKey = !!config?.openaiApiKey;
+  const info = PROVIDERS[provider];
+  const hasKeyFor = (p: Provider) => !!config?.[PROVIDERS[p].keyField];
+  const hasSelectedKey = hasKeyFor(provider);
 
   return (
     <>
@@ -109,24 +140,18 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
 
             {/* Provider toggle */}
             <div style={styles.providerRow}>
-              <button
-                type="button"
-                style={{ ...styles.providerBtn, ...(provider === 'anthropic' ? styles.providerBtnActive : {}) }}
-                onClick={() => handleProviderChange('anthropic')}
-              >
-                <span style={styles.providerIcon}>🟣</span>
-                Anthropic
-                {hasAnthropicKey && provider !== 'anthropic' && <span style={styles.keyIndicator}>●</span>}
-              </button>
-              <button
-                type="button"
-                style={{ ...styles.providerBtn, ...(provider === 'openai' ? styles.providerBtnActive : {}) }}
-                onClick={() => handleProviderChange('openai')}
-              >
-                <span style={styles.providerIcon}>🟢</span>
-                OpenAI
-                {hasOpenAIKey && provider !== 'openai' && <span style={styles.keyIndicator}>●</span>}
-              </button>
+              {PROVIDER_ORDER.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  style={{ ...styles.providerBtn, ...(provider === p ? styles.providerBtnActive : {}) }}
+                  onClick={() => void handleProviderChange(p)}
+                >
+                  <span style={styles.providerIcon}>{PROVIDERS[p].icon}</span>
+                  {PROVIDERS[p].label}
+                  {hasKeyFor(p) && provider !== p && <span style={styles.keyIndicator}>●</span>}
+                </button>
+              ))}
             </div>
 
             {/* Current key status */}
@@ -134,16 +159,13 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
               <div style={styles.keyStatus}>
                 {keyState === 'valid' ? (
                   <span style={styles.keyStatusOk}>
-                    ✓ {provider === existingProvider && (hasAnthropicKey || hasOpenAIKey) ? 'API key configured' : 'Key verified'}
+                    ✓ {provider === existingProvider && hasSelectedKey ? 'API key configured' : 'Key verified'}
                   </span>
                 ) : keyState === 'invalid' ? (
                   <span style={styles.keyStatusErr}>✕ {keyError}</span>
                 ) : (
                   <span style={styles.keyStatusNone}>
-                    {provider === 'anthropic' && !hasAnthropicKey && 'No Anthropic key set'}
-                    {provider === 'openai' && !hasOpenAIKey && 'No OpenAI key set'}
-                    {provider === 'anthropic' && hasAnthropicKey && 'Anthropic key configured'}
-                    {provider === 'openai' && hasOpenAIKey && 'OpenAI key configured'}
+                    {hasSelectedKey ? `${info.label} key configured` : `No ${info.label} key set`}
                   </span>
                 )}
               </div>
@@ -155,11 +177,7 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
                 type="password"
                 value={apiKey}
                 onChange={(e) => { setApiKey(e.target.value); setKeyState('idle'); }}
-                placeholder={
-                  provider === 'anthropic'
-                    ? (hasAnthropicKey ? 'Enter new key to replace…' : 'sk-ant-api03-…')
-                    : (hasOpenAIKey ? 'Enter new key to replace…' : 'sk-proj-…')
-                }
+                placeholder={hasSelectedKey ? 'Enter new key to replace…' : info.placeholder}
                 style={styles.keyInput}
                 onKeyDown={(e) => e.key === 'Enter' && handleSaveKey()}
               />
@@ -178,8 +196,35 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
             </div>
 
             <button type="button" style={styles.getKeyLink} onClick={openKeyDocs}>
-              Get a {provider === 'anthropic' ? 'Claude' : 'ChatGPT'} API key →
+              Get a {info.docsLabel} API key →
             </button>
+
+            {provider === 'openrouter' && (
+              <>
+                <div style={styles.modelLabel}>Model</div>
+                <div style={styles.keyRow}>
+                  <input
+                    type="text"
+                    value={model}
+                    onChange={(e) => { setModel(e.target.value); setModelMsg(null); }}
+                    placeholder={DEFAULT_OPENROUTER_MODEL}
+                    spellCheck={false}
+                    style={styles.keyInput}
+                    onKeyDown={(e) => e.key === 'Enter' && void handleSaveModel()}
+                  />
+                  <button
+                    type="button"
+                    style={{ ...styles.saveKeyBtn, background: 'var(--accent)' }}
+                    onClick={() => void handleSaveModel()}
+                  >
+                    Save
+                  </button>
+                </div>
+                <div style={modelMsg ? (modelMsg.ok ? styles.keyStatusOk : styles.keyStatusErr) : styles.classicNote}>
+                  {modelMsg ? modelMsg.text : `Any model name from openrouter.ai/models. Leave empty to use ${DEFAULT_OPENROUTER_MODEL}.`}
+                </div>
+              </>
+            )}
           </section>
 
           {/* Docker status */}
@@ -294,9 +339,9 @@ const styles: Record<string, React.CSSProperties> = {
   providerRow: { display: 'flex', gap: 8 },
   providerBtn: {
     flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
-    padding: '8px 12px', borderRadius: 10,
+    padding: '8px 6px', borderRadius: 10,
     border: '1px solid var(--border)', background: 'var(--surface)',
-    color: 'var(--text-muted)', fontSize: 13, fontWeight: 500, cursor: 'pointer',
+    color: 'var(--text-muted)', fontSize: 12, fontWeight: 500, cursor: 'pointer',
     fontFamily: 'inherit', transition: 'all 0.15s',
     position: 'relative' as const,
   },
@@ -310,6 +355,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 8, color: 'var(--green)',
   },
   keyStatus: { fontSize: 12, minHeight: 18 },
+  modelLabel: { fontSize: 12, fontWeight: 600, color: 'var(--text)', marginTop: 6 },
   keyStatusOk: { color: 'var(--green)' },
   keyStatusErr: { color: 'var(--red)' },
   keyStatusNone: { color: 'var(--text-muted)' },

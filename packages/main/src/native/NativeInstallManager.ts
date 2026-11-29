@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import type { KnownToolEntry, NativeInstall } from './KnownToolRegistry.js';
 import type { LogCallback } from '../docker/DockerManager.js';
+import { executableSearchPath, resolveExecutable } from '../runtime/SystemPath.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -49,12 +50,14 @@ export class NativeInstallManager {
   /** Check if a binary is on PATH and optionally capture its version. */
   async isInstalled(binary: string, versionArgs = ['--version']): Promise<BinaryCheck> {
     try {
-      const { stdout } = await execFileAsync('which', [binary], { timeout: 5_000 });
-      const binPath = stdout.trim();
+      const binPath = await this.which(binary);
       if (!binPath) return { installed: false };
 
       try {
-        const { stdout: ver } = await execFileAsync(binary, versionArgs, { timeout: 5_000 });
+        const { stdout: ver } = await execFileAsync(binPath, versionArgs, {
+          timeout: 15_000,
+          env: { ...process.env, PATH: executableSearchPath() },
+        });
         return { installed: true, path: binPath, version: ver.trim().split('\n')[0] };
       } catch {
         return { installed: true, path: binPath };
@@ -124,7 +127,7 @@ export class NativeInstallManager {
 
     return new Promise((resolve) => {
       const proc = spawn(cmd[0], cmd.slice(1), {
-        env: { ...process.env, HOMEBREW_NO_AUTO_UPDATE: '1' },
+        env: { ...process.env, PATH: executableSearchPath(), HOMEBREW_NO_AUTO_UPDATE: '1' },
       });
       if (projectId) this.activeInstalls.set(projectId, proc);
 
@@ -188,9 +191,10 @@ export class NativeInstallManager {
   }
 
   private async which(binary: string): Promise<string | null> {
+    // Searches app-managed tools first, then the extended system path. A
+    // Finder-launched app's own PATH misses Homebrew, so `which` is not enough.
     try {
-      const { stdout } = await execFileAsync('which', [binary], { timeout: 3_000 });
-      return stdout.trim() || null;
+      return resolveExecutable(binary);
     } catch {
       return null;
     }

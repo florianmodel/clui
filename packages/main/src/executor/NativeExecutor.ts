@@ -4,13 +4,17 @@ import * as os from 'os';
 import { spawn } from 'child_process';
 import type { InputBinding, ResolvedExecution } from '@gui-bridge/shared';
 import { assertSafeBindingIds } from './binding-guard.js';
+import { executableSearchPath } from '../runtime/SystemPath.js';
 import type { ExecutionResult, LogCallback } from '../docker/DockerManager.js';
 import type { IExecutor, ExecuteOptions, CaptureResult } from './IExecutor.js';
 
 function executionEnvironment(extra?: Record<string, string>): NodeJS.ProcessEnv {
-  const allowed = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'SHELL'];
+  const allowed = ['HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'SHELL'];
   return {
     ...Object.fromEntries(allowed.flatMap((key) => process.env[key] ? [[key, process.env[key]]] : [])),
+    // App-managed tools first, then the inherited PATH plus the usual
+    // package-manager locations a Finder-launched app does not receive.
+    PATH: executableSearchPath(),
     ...(extra ?? {}),
   };
 }

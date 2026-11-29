@@ -9,7 +9,7 @@ import type { ProjectMeta } from '@gui-bridge/shared';
  *
  * Priority rules:
  * 1. If meta.executionMode is explicitly set, respect it.
- * 2. If Docker is unavailable but a native binary is known, use NativeExecutor.
+ * 2. If a native binary is recorded, use NativeExecutor (native-first).
  * 3. Otherwise fall back to DockerExecutor.
  */
 export class ExecutorRouter {
@@ -23,9 +23,8 @@ export class ExecutorRouter {
       return new DockerExecutor(this.docker, meta.dockerImage);
     }
 
-    // Auto-detect: use native if Docker is down and binary is known
-    const dockerHealth = await this.docker.checkHealth();
-    if (!dockerHealth.ok && meta.nativeBinary) {
+    // Auto-detect: a recorded native binary wins; Docker is the fallback.
+    if (meta.nativeBinary) {
       return new NativeExecutor();
     }
 

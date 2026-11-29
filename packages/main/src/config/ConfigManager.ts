@@ -3,6 +3,7 @@ import * as path from 'path';
 import { safeStorage } from 'electron';
 import type { AppConfig } from '@gui-bridge/shared';
 import { getConfigPath } from '../paths.js';
+import { hasLLMKey, SECRET_CONFIG_FIELDS } from './llm-config.js';
 
 /**
  * Persists app configuration to disk.
@@ -66,12 +67,12 @@ export class ConfigManager {
 
   hasApiKey(): boolean {
     const config = this.getConfig();
-    return !!config.anthropicApiKey || !!config.openaiApiKey;
+    return hasLLMKey(config);
   }
 
   // ── Encryption helpers ─────────────────────────────────────────────────────
 
-  private readonly KEY_FIELDS: (keyof AppConfig)[] = ['anthropicApiKey', 'openaiApiKey'];
+  private readonly KEY_FIELDS: (keyof AppConfig)[] = [...SECRET_CONFIG_FIELDS];
 
   /** Encrypt sensitive fields before writing to disk. */
   private encryptKeys(config: AppConfig): Record<string, unknown> {

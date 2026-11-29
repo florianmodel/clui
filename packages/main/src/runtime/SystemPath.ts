@@ -12,6 +12,25 @@ function childDirectories(parent: string): string[] {
   }
 }
 
+let managedBinDirs: () => string[] = () => [];
+
+/**
+ * Register the app-managed tool folders (see tools/ManagedToolStore). They are
+ * searched before any system location so a tool CLUI downloaded is the one
+ * that runs.
+ */
+export function setManagedBinDirProvider(provider: () => string[]): void {
+  managedBinDirs = provider;
+}
+
+function safeManagedBinDirs(): string[] {
+  try {
+    return managedBinDirs();
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Finder-launched macOS apps receive a much smaller PATH than Terminal shells.
  * Include conventional package-manager and Node version-manager locations so
@@ -20,6 +39,7 @@ function childDirectories(parent: string): string[] {
 export function executableSearchPath(basePath = process.env.PATH ?? ''): string {
   const userHome = os.homedir();
   const candidates = [
+    ...safeManagedBinDirs(),
     ...basePath.split(path.delimiter),
     ...(process.platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin'] : []),
     '/usr/local/bin',
@@ -51,6 +71,9 @@ export function resolveExecutable(binary: string, searchPath = executableSearchP
     } catch {
       // Keep searching.
     }
+  }
+  if (binary !== 'npm' && binary !== 'node' && binary !== 'npx') {
+    throw new Error(`${binary} was not found on this computer.`);
   }
   throw new Error(
     `${binary} was not found. Install Node.js, then restart CLUI. ` +

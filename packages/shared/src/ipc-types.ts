@@ -288,11 +288,22 @@ export interface WindowConfig {
   y?: number;
 }
 
+export type LLMProvider = 'anthropic' | 'openai' | 'openrouter';
+
+/** Default OpenRouter model when the user has not chosen one. */
+export const DEFAULT_OPENROUTER_MODEL = 'openai/gpt-6-luna';
+
+/** Allowed shape of an OpenRouter model slug: "vendor/model" with an optional ":variant". */
+export const OPENROUTER_MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}(:[A-Za-z0-9._-]{1,32})?$/;
+
 export interface AppConfig {
   anthropicApiKey?: string;
   openaiApiKey?: string;
+  openrouterApiKey?: string;
   /** Which LLM provider to use. Defaults to 'anthropic'. */
-  llmProvider?: 'anthropic' | 'openai';
+  llmProvider?: LLMProvider;
+  /** OpenRouter model slug (e.g. "openai/gpt-6-luna"). Falls back to the built-in default when unset. */
+  openrouterModel?: string;
   /** Use mock LLM client (no API key needed, returns a basic schema) */
   mockMode?: boolean;
   /** Set to true after the user completes first-run onboarding */
@@ -313,7 +324,9 @@ export interface ConfigGetResponse {
 export interface ConfigSetRequest {
   anthropicApiKey?: string;
   openaiApiKey?: string;
-  llmProvider?: 'anthropic' | 'openai';
+  openrouterApiKey?: string;
+  llmProvider?: LLMProvider;
+  openrouterModel?: string;
   mockMode?: boolean;
   onboardingComplete?: boolean;
   uiMode?: 'simple' | 'classic';
@@ -385,7 +398,7 @@ export interface VoiceTranscriptionExportResponse {
 
 export interface ValidateKeyRequest {
   apiKey: string;
-  provider?: 'anthropic' | 'openai';
+  provider?: LLMProvider;
 }
 
 export interface ValidateKeyResponse {
@@ -543,6 +556,8 @@ export interface NativeCapabilities {
   hasPip: boolean;
   hasNpm: boolean;
   hasCargo: boolean;
+  /** CLUI can download some tools itself on this machine (no package manager or Docker needed). */
+  hasManagedTools?: boolean;
   platform: string;
 }
 

@@ -116,8 +116,8 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
       window.electronAPI.native.checkCapabilities(),
     ]);
 
-    // Docker OR any native package manager is enough to run tools
-    const canRun = dockerRes.ok || nativeRes.hasHomebrew || nativeRes.hasPip || nativeRes.hasNpm || nativeRes.hasCargo;
+    // Docker, any native package manager, or CLUI's own tool downloads are enough to run tools
+    const canRun = dockerRes.ok || !!nativeRes.hasManagedTools || nativeRes.hasHomebrew || nativeRes.hasPip || nativeRes.hasNpm || nativeRes.hasCargo;
 
     if (!canRun) {
       setSetupNeeds('runtime');

@@ -22,6 +22,8 @@ import { KnownToolRegistry, NativeInstallManager } from '../native/index.js';
 import type { KnownToolEntry } from '../native/KnownToolRegistry.js';
 import { getProjectsDir } from '../paths.js';
 import { ExecutorRouter } from '../executor/ExecutorRouter.js';
+import { chooseInstallMode } from './install-mode.js';
+import { findManagedTool, managedToolStore, type ManagedToolStore } from '../tools/index.js';
 import { InstallStateStore } from './InstallStateStore.js';
 import { WorkflowVerifier } from './WorkflowVerifier.js';
 import { SchemaValidator } from '../analyzer/SchemaValidator.js';
@@ -46,6 +48,7 @@ export class ProjectManager {
   private docker: DockerManager;
   private registry: TemplateRegistry;
   private nativeInstall: NativeInstallManager;
+  private managedTools: ManagedToolStore;
   private installState = new InstallStateStore();
   private verifier = new WorkflowVerifier();
   private executorRouter: ExecutorRouter;
@@ -62,6 +65,7 @@ export class ProjectManager {
     this.imageBuilder = new ImageBuilder();
     this.registry = new TemplateRegistry();
     this.nativeInstall = new NativeInstallManager();
+    this.managedTools = managedToolStore();
     this.executorRouter = new ExecutorRouter(docker);
     this.confirmWebAppScripts = options?.confirmWebAppScripts;
   }
@@ -103,7 +107,7 @@ export class ProjectManager {
    *
    * Registry check (step 2.5): silently fetches a pre-generated schema from the community
    * registry. If found, the analyze + LLM-generate steps are skipped (saving ~25s + API cost).
-   * The Docker image is always built — it's required for execution regardless.
+   * Known tools are installed natively when possible; otherwise a Docker image is built.
    */
   async install(
     owner: string,
@@ -247,15 +251,18 @@ export class ProjectManager {
         const schemaPath = path.join(this.getProjectDir(projectId), 'schema.json');
         this.writeJsonAtomic(schemaPath, registrySchema);
 
-        // Still need Docker image for execution
-        const imageAlreadyBuilt = await this.docker.imageExists(imageTag);
-        if (imageAlreadyBuilt) {
-          send('building', 'Docker image already built — reusing existing image ✓');
-        } else {
-          send('building', 'Building Docker image (this may take a few minutes)…');
-          await this.imageBuilder.buildForProject(projectId, repoDir, stack, (line) => {
-            send('building', line);
-          });
+        // Known tools run natively; everything else still needs a Docker image.
+        const native = await this.prepareNativeRuntime(knownEntry, projectId, send);
+        if (!native) {
+          const imageAlreadyBuilt = await this.docker.imageExists(imageTag);
+          if (imageAlreadyBuilt) {
+            send('building', 'Docker image already built — reusing existing image ✓');
+          } else {
+            send('building', 'Building Docker image (this may take a few minutes)…');
+            await this.imageBuilder.buildForProject(projectId, repoDir, stack, (line) => {
+              send('building', line);
+            });
+          }
         }
 
         let meta: ProjectMeta = {
@@ -273,7 +280,12 @@ export class ProjectManager {
           schemaPath,
           commitSha,
           schemaSource: 'registry',
-          analyzerCommand: this.buildAnalyzerCommand(stack, knownEntry),
+          analyzerCommand: native ? [native.binary] : this.buildAnalyzerCommand(stack, knownEntry),
+          ...(native ? {
+            executionMode: 'native' as const,
+            nativeBinary: native.binary,
+            nativeVersion: native.version,
+          } : {}),
         };
 
         send('verifying', 'Running compatibility checks…');
@@ -285,47 +297,13 @@ export class ProjectManager {
       }
 
       // Registry miss — run full pipeline
-      // Decide: native or Docker?
-      const dockerHealth = await this.docker.checkHealth();
-      const useNative = !!knownEntry && !dockerHealth.ok;
+      // Decide: native or Docker? Known tools are native-first.
+      const native = await this.prepareNativeRuntime(knownEntry, projectId, send);
+      const useNative = !!native;
+      const nativeBinary = native?.binary;
+      const nativeVersion = native?.version;
 
-      let nativeBinary: string | undefined;
-      let nativeVersion: string | undefined;
-
-      if (useNative) {
-        // Native path: install via brew/pip/npm/cargo instead of Docker
-        send('installing', `Checking if ${knownEntry!.binary} is already installed…`);
-        const alreadyInstalled = await this.nativeInstall.isInstalled(knownEntry!.binary, knownEntry!.verifyArgs);
-
-        if (!alreadyInstalled.installed) {
-          const pm = await this.nativeInstall.pickPackageManager(knownEntry!.install);
-          if (!pm) {
-            throw new Error(
-              `Cannot install ${knownEntry!.binary}: no supported package manager found. ` +
-              `Install Homebrew (macOS) or Docker Desktop and try again.`,
-            );
-          }
-          send('installing', `Installing ${knownEntry!.binary} via ${pm}…`);
-          const result = await this.nativeInstall.install(
-            knownEntry!,
-            (stream, line) => send('installing', line),
-            projectId,
-          );
-          if (!result.ok) {
-            throw new Error(`Installation failed: ${result.error}`);
-          }
-        } else {
-          send('installing', `${knownEntry!.binary} already installed (${alreadyInstalled.version ?? 'ok'}) ✓`);
-        }
-
-        const verified = await this.nativeInstall.verify(knownEntry!);
-        if (!verified) {
-          throw new Error(`Could not verify ${knownEntry!.binary} after install. Please check your installation.`);
-        }
-        nativeBinary = knownEntry!.binary;
-        nativeVersion = verified;
-        send('installing', `${knownEntry!.binary} ${verified} ready ✓`);
-      } else {
+      if (!useNative) {
         // Step 3: Build Docker image (skip if already built)
         const imageAlreadyBuilt = await this.docker.imageExists(imageTag);
         if (imageAlreadyBuilt) {
@@ -609,6 +587,7 @@ export class ProjectManager {
 
   cancelInstallation(projectId: string): boolean {
     if (this.webApps.cancelInstall(projectId)) return true;
+    if (this.managedTools.cancel(projectId)) return true;
     return this.nativeInstall.cancel(projectId);
   }
 
@@ -718,6 +697,77 @@ export class ProjectManager {
     send('complete', updatedMeta.supportTier === 'unsupported' ? 'Updated, but compatibility checks need attention.' : 'Updated!');
 
     return schema;
+  }
+
+  /**
+   * Native-first runtime setup for known tools. Returns the verified binary,
+   * or null when the project should use Docker instead.
+   */
+  private async prepareNativeRuntime(
+    knownEntry: KnownToolEntry | null | undefined,
+    projectId: string,
+    send: (stage: InstallProgressEvent['stage'], message: string) => void,
+  ): Promise<{ binary: string; version: string } | null> {
+    if (!knownEntry) return null;
+
+    send('installing', `Checking if ${knownEntry.binary} is already installed…`);
+    const alreadyInstalled = await this.nativeInstall.isInstalled(knownEntry.binary, knownEntry.verifyArgs);
+    const managed = findManagedTool(knownEntry.projectKey);
+    const canDownload = !alreadyInstalled.installed && !!managed && this.managedTools.canInstall(managed);
+    const pm = alreadyInstalled.installed ? null : await this.nativeInstall.pickPackageManager(knownEntry.install);
+    const hasNativeRoute = alreadyInstalled.installed || canDownload || !!pm;
+    const mode = chooseInstallMode({
+      knownTool: true,
+      binaryInstalled: alreadyInstalled.installed,
+      managedDownloadAvailable: canDownload,
+      packageManagerAvailable: !!pm,
+      // Only probe Docker when it is actually the fallback.
+      dockerAvailable: hasNativeRoute ? false : (await this.docker.checkHealth()).ok,
+    });
+
+    if (mode === 'docker') return null;
+    if (mode === null) {
+      throw new Error(
+        `Cannot install ${knownEntry.binary}: CLUI has no download for it on this computer and found no supported package manager. ` +
+        `Install Homebrew (macOS) or Docker Desktop and try again.`,
+      );
+    }
+
+    if (alreadyInstalled.installed) {
+      send('installing', `${knownEntry.binary} already installed (${alreadyInstalled.version ?? 'ok'}) ✓`);
+    } else {
+      let installed = false;
+      if (canDownload && managed) {
+        // Order: CLUI's own pinned download first, then a package manager.
+        try {
+          await this.managedTools.install(managed, projectId, (message) => send('installing', message));
+          installed = true;
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : String(err);
+          // A cancel must stop the install, not continue into another route.
+          if (/cancel/i.test(message) || !pm) throw new Error(`Could not download ${knownEntry.binary}: ${message}`);
+          send('installing', `Download failed (${message}) — trying ${pm} instead…`);
+        }
+      }
+      if (!installed) {
+        send('installing', `Installing ${knownEntry.binary} via ${pm}…`);
+        const result = await this.nativeInstall.install(
+          knownEntry,
+          (_stream, line) => send('installing', line),
+          projectId,
+        );
+        if (!result.ok) {
+          throw new Error(`Installation failed: ${result.error}`);
+        }
+      }
+    }
+
+    const verified = await this.nativeInstall.verify(knownEntry);
+    if (!verified) {
+      throw new Error(`Could not verify ${knownEntry.binary} after install. Please check your installation.`);
+    }
+    send('installing', `${knownEntry.binary} ${verified} ready ✓`);
+    return { binary: knownEntry.binary, version: verified };
   }
 
   private saveMeta(meta: ProjectMeta): void {

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Tools without Docker or Homebrew
+
+- **App-managed tools.** CLUI now downloads yt-dlp, pandoc, and ripgrep itself into `<userData>/tools/` on macOS (arm64, x64) and Linux x64. Every download is pinned to an exact URL, size, and SHA-256; redirects are restricted to GitHub's asset hosts; archives are never unpacked to disk (only the one binary is extracted, in memory); and a file is installed only after the checksum and a Mach-O/ELF check pass.
+- **Native-first installs.** Known tools now use an already-installed binary, then CLUI's own download, then Homebrew/pip/npm/cargo, and only then Docker. Community-template installs follow the same order instead of always building an image. A canceled download stops the install rather than falling through to another route.
+- **Tool lookup.** Native runs, CLI analysis, and install checks search the managed tools folder and the extended system path (Homebrew and version-manager locations), so tools are found when the app is launched from Finder.
+- The setup screen no longer requires Docker or a package manager on platforms where managed tools are available.
+
+### OpenRouter
+
+- Added OpenRouter as a third AI provider, pre-selected on the setup screen, with a configurable model (default `openai/gpt-6-luna`). The key is encrypted and masked like the other provider keys; the model name is validated in the main process and the endpoint URL is fixed there.
+- Selecting a provider that already has a saved key in Simple settings now makes it the active provider.
+
 ### Windows executable export
 
 - Added a Windows export screen, accessible without an AI key or Docker setup. Supported upstream releases currently include yt-dlp's `.exe` and ripgrep's portable ZIP.

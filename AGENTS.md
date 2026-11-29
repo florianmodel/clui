@@ -4,7 +4,25 @@
 
 ## What is this project?
 
-**CLUI** (formerly GUI Bridge) is a desktop app (Electron) that lets non-technical users run any GitHub CLI tool through an auto-generated graphical interface. Users search for a project, install it (via Docker or native package managers like Homebrew/pip/npm), and the app analyzes the tool's CLI to generate a point-and-click UI.
+**CLUI** is an Electron desktop app for running local file tools through small graphical workflows. See [README.md](README.md) for the supported tools and the Experimental workflow for trying GitHub CLI projects.
+
+## Security Invariants (do not regress)
+
+- Schemas from any source (LLM, registry, renderer) are **untrusted input**. New ingestion paths must run `SchemaValidator.validate()` + `findDangerousWorkflowIds()` before persisting; execution paths must re-validate.
+- Step ids must satisfy `STEP_ID_PATTERN`; anything derived from a renderer-supplied project id must go through a prefix-checked path helper (`resolveProjectDataPath`, `getProjectDir`, …) — never raw `path.join` with user input.
+- API keys never cross the IPC boundary in plaintext — add new secret fields to `SECRET_CONFIG_FIELDS` in `config/llm-config.ts` (drives both encryption and masking).
+- LLM providers: Anthropic, OpenAI, OpenRouter (`OpenAIClient.forOpenRouter`). Endpoint URLs are main-owned constants; the only renderer-supplied routing value is the OpenRouter model slug, validated by `OPENROUTER_MODEL_PATTERN`.
+- Security-sensitive IPC (Docker build, execution, cancellation, and file operations) must verify the current window's top-level main frame; guest frames and stale windows are rejected.
+- `EXEC_RUN` and `FILE_COPY` are legacy escape hatches and must remain disabled. Schema execution is the only execution boundary.
+- Every native schema run and every schema run with renderer-selected host paths requires one main-process consent dialog showing the complete resolved command plus separate read/write paths. Re-check the sender after the async dialog and clear active state on cancellation or errors before any copy, mount, or spawn.
+- Renderer event subscriptions always return cleanup functions and effects use them (see `useIPC.ts`).
+- Managed tools (`packages/main/src/tools/`): every download is pinned in `ManagedToolRegistry` (exact URL, size, SHA-256) — never resolve "latest", never accept a URL, version, or hash from the renderer. Archives are never unpacked to disk; only the one matching binary is written, to a path built from main-owned constants. A file reaches its final path only after checksum and executable-format checks pass. Runs of managed tools still go through the native consent dialog.
+- Adversarial-input regression tests live beside the guards: `SchemaValidator.security.test.ts`, `binding-guard.test.ts`, `HistoryStore.security.test.ts`, `tools/__tests__/ManagedToolStore.security.test.ts`. Add matching tests for any new guard.
+
+## Verify by change
+
+- For schema, IPC, or runtime changes, run `npm test -w packages/main`. For renderer changes, run `npm test -w packages/renderer`.
+- For packaging changes, run `npm run build` and the target package command below. Verify the package with the workflow in [RELEASING.md](RELEASING.md).
 
 ## Tech Stack
 
@@ -43,7 +61,8 @@ clui/                              # repo root (also Electron app root — "main
 │   │       │   ├── prompts/              # generate-schema, fix-command, diagnose-error, …
 │   │       │   └── introspectors/        # HelpParser, ArgparseIntrospector, ClickIntrospector
 │   │       ├── config/
-│   │       │   └── ConfigManager.ts      # safeStorage-encrypted secrets ("encryptedSecrets"), atomic 0600 writes
+│   │       │   ├── ConfigManager.ts      # safeStorage-encrypted secrets ("encryptedSecrets"), atomic 0600 writes
+│   │       │   └── llm-config.ts         # SECRET_CONFIG_FIELDS, maskConfigSecrets, sanitizeConfigUpdate (provider + OpenRouter model slug)
 │   │       ├── docker/
 │   │       │   ├── DockerManager.ts      # dockerode wrapper; NetworkMode none, Memory/CPU/PidsLimit caps
 │   │       │   ├── ImageBuilder.ts, DockerHealthMonitor.ts
@@ -62,9 +81,15 @@ clui/                              # repo root (also Electron app root — "main
 │   │       │   └── NativeInstallManager.ts # brew/pip/npm/cargo installs (cancel + timeout, no sudo apt)
 │   │       ├── projects/
 │   │       │   ├── ProjectManager.ts     # Install pipeline, per-project lock, verify-before-write
+│   │       │   ├── install-mode.ts       # chooseInstallMode: known tools native-first, Docker as fallback
 │   │       │   ├── InstallStateStore.ts, HistoryStore.ts, WorkflowVerifier.ts
 │   │       ├── registry/TemplateRegistry.ts  # Community schema lookup (validated before use)
 │   │       ├── runtime/SystemPath.ts     # PATH resolution + allowlisted child env
+│   │       ├── tools/                    # App-managed tool downloads (no Homebrew/Docker needed)
+│   │       │   ├── ManagedToolRegistry.ts  # Pinned URL + size + SHA-256 per platform (yt-dlp, pandoc, ripgrep)
+│   │       │   ├── ToolDownloader.ts       # Bounded, host-allowlisted, checksum-verified download
+│   │       │   ├── ToolArchive.ts          # In-memory single-binary extraction + Mach-O/ELF check
+│   │       │   └── ManagedToolStore.ts     # <userData>/tools/<name>/<version>/<binary>, atomic install, cancel
 │   │       ├── voice/VoiceServiceClient.ts   # Loopback-only local transcription service client
 │   │       └── web/
 │   │           ├── WebAppDetector.ts     # package.json heuristics → WebAppDefinition
@@ -97,19 +122,6 @@ clui/                              # repo root (also Electron app root — "main
 ├── schemas/examples/              # Bundled example schemas (ffmpeg, imagemagick)
 └── docs/screenshot.png            # README image placeholder
 ```
-
-## Chunk Status
-
-| Chunk | Description | Status |
-|-------|-------------|--------|
-| 1 | Electron shell + Docker manager | **COMPLETE** |
-| 2 | UI schema spec + dynamic renderer | **COMPLETE** |
-| 3 | Static CLI introspection (argparse/click/help) | **COMPLETE** |
-| 4 | LLM-powered UI generation (Codex API) | **COMPLETE** |
-| 5 | Project browser + auto-setup | **COMPLETE** |
-| 6 | Polish, error handling, UX | **COMPLETE** |
-| 7 | Standalone DMG + Docker-free native execution | **COMPLETE** |
-| 8+ | Tool chaining / pipelines (future) | NOT STARTED |
 
 ## Key Commands
 
@@ -147,14 +159,6 @@ npm run build -w packages/main
 - Error messages should be human-readable, not stack traces
 - Every module exports from an `index.ts` barrel file
 
-## Security Invariants (do not regress)
-
-- Schemas from any source (LLM, registry, renderer) are **untrusted input**. New ingestion paths must run `SchemaValidator.validate()` + `findDangerousWorkflowIds()` before persisting; execution paths must re-validate.
-- Step ids must satisfy `STEP_ID_PATTERN`; anything derived from a renderer-supplied project id must go through a prefix-checked path helper (`resolveProjectDataPath`, `getProjectDir`, …) — never raw `path.join` with user input.
-- API keys never cross the IPC boundary in plaintext — extend `maskConfigSecrets` if new secret fields are added.
-- Renderer event subscriptions always return cleanup functions and effects use them (see `useIPC.ts`).
-- Adversarial-input regression tests live beside the guards: `SchemaValidator.security.test.ts`, `binding-guard.test.ts`, `HistoryStore.security.test.ts`. Add matching tests for any new guard.
-
 ## Architecture Decisions Made in Chunk 1
 
 ### IPC pattern
@@ -184,6 +188,7 @@ npm run build -w packages/main
 Security model — these invariants were established in a full security review and must be preserved:
 
 - **Window:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`. Deny-by-default `setPermissionRequestHandler` on both the main window and embedded web views. All Node/Electron APIs accessed exclusively via `contextBridge` in preload.
+- **Execution IPC:** The main process accepts only top-level main-frame requests for security-sensitive channels. Legacy low-level `EXEC_RUN` and unmanaged `FILE_COPY` are disabled. Schema execution requires explicit consent for native execution or any renderer-selected host path, with the sender revalidated after the dialog and before executor work.
 - **Untrusted schemas:** Anything that becomes a command — LLM output, registry templates, renderer-supplied workflows — is treated as hostile input. `SchemaValidator.validate()` enforces structure and step-id charset (`STEP_ID_PATTERN`: `[A-Za-z0-9_-]{1,64}`); `findDangerousWorkflowIds()` blocks persistence of dangerous shell constructs; `EXEC_SCHEMA_RUN` re-validates at the execution boundary and requires an explicit native-dialog confirmation before running risky workflows.
 - **Path safety:** Every path derived from a renderer-supplied id goes through prefix-checked helpers (`resolveProjectDataPath`, `ProjectManager.getProjectDir`, `HistoryStore.historyPath`, `InstallStateStore.pathFor`, `ProjectCloner.assertInsideProjectsDir`). Step ids reaching executors are re-checked by `executor/binding-guard.ts`. Docker build paths from the renderer are confined by `resolveBuildPath`.
 - **Secrets:** API keys are encrypted at rest with safeStorage (`encryptedSecrets` bundle) and **never returned over IPC** — `CONFIG_GET` masks them; the renderer only sees previews/booleans.
@@ -228,6 +233,23 @@ The UI schema (see `shared/ui-schema.ts`) is the central contract. The analyzer 
 npm test -w packages/main   # vitest; adversarial-input security tests live beside the guards
 ```
 
+## Windows export and source builds
+
+Keep export and source-build IPC on their existing boundaries. Use static artifact verification and the main-process checks for source-build credentials. Run `npm test -w packages/main` and `npm test -w packages/renderer` for changes across the IPC contract. See [Windows source builds](docs/windows-builds.md) for setup and [implementation history](docs/implementation-history.md) for the original rollout.
+
 ## Shared skill routing
 
 Before non-trivial work, use the global `skill-router` to check the central skills catalog and this project’s instructions. Suggest `project-context` when decisions should persist across sessions, `clarify-first` for consequential ambiguity, and `wayfinder` for large, foggy efforts.
+
+## Project skills
+
+Use these when they fit the task: [`tool-design`](.agents/skills/tool-design/SKILL.md), [`verification-before-completion`](.agents/skills/verification-before-completion/SKILL.md).
+
+## Working rules
+
+- Read the applicable instructions and relevant files before editing. Make related changes together.
+- Preserve existing tests and assertions. Explain why a suspected stale test needs to change before editing it.
+- Keep changes proportional to the task. Mention useful follow-up separately and obtain authorization before expanding scope.
+- Treat corrections as steering on the current task unless the user clearly replaces or cancels it.
+- When asked to update project context, use the smallest relevant file. Create scratch, memory, or report files only when the task needs them.
+- Before finishing, review the diff for unintended changes and report what you verified.

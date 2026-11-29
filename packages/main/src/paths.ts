@@ -24,6 +24,11 @@ export function getExportsDir(): string {
   return path.join(getUserDataDir(), 'exports');
 }
 
+/** App-managed CLI tools downloaded by CLUI (pinned and checksum-verified). */
+export function getToolsDir(): string {
+  return path.join(getUserDataDir(), 'tools');
+}
+
 export function getConfigPath(): string {
   return path.join(getUserDataDir(), 'config.json');
 }

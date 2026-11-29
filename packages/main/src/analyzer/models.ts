@@ -1,3 +1,5 @@
+import { DEFAULT_OPENROUTER_MODEL } from '@gui-bridge/shared';
+
 /**
  * LLM model names used across the app.
  * Update these to switch models globally.
@@ -8,6 +10,9 @@ export const MODELS = {
 
   /** OpenAI fallback model — matches Haiku tier in speed/cost. */
   openai: 'gpt-4o-mini',
+
+  /** OpenRouter default — overridable per user via config.openrouterModel. */
+  openrouter: DEFAULT_OPENROUTER_MODEL,
 } as const;
 
 /** Token limits */
