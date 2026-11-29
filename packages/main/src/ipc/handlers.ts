@@ -134,7 +134,7 @@ import {
 } from '../finder/index.js';
 import { errorLogger } from '../ErrorLogger.js';
 import { VoiceServiceClient } from '../voice/index.js';
-import { managedToolStore } from '../tools/index.js';
+import { managedToolStore, pythonToolInstaller } from '../tools/index.js';
 import { setManagedBinDirProvider } from '../runtime/SystemPath.js';
 import { hasLLMKey, maskConfigSecrets, sanitizeConfigUpdate } from '../config/llm-config.js';
 import { assertMainFrameSender, confirmExecutionConsent, rejectLegacyLowLevelExecution, rejectUnmanagedFileCopy, requiresExecutionConsent } from './security.js';
@@ -324,7 +324,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
 
   const scriptsDir = getScriptsDir();
   // Tools CLUI downloaded itself are searched before any system location.
-  setManagedBinDirProvider(() => managedToolStore().binDirs());
+  setManagedBinDirProvider(() => [...managedToolStore().binDirs(), ...pythonToolInstaller().binDirs()]);
   const projectManager = new ProjectManager(docker, scriptsDir, {
     confirmWebAppScripts: async ({ repo, scripts }) => {
       const win = getWindow();

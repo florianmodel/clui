@@ -5,6 +5,7 @@
 ### Tools without Docker or Homebrew
 
 - **App-managed tools.** CLUI now downloads yt-dlp, pandoc, and ripgrep itself into `<userData>/tools/` on macOS (arm64, x64) and Linux x64. Every download is pinned to an exact URL, size, and SHA-256; redirects are restricted to GitHub's asset hosts; archives are never unpacked to disk (only the one binary is extracted, in memory); and a file is installed only after the checksum and a Mach-O/ELF check pass.
+- **Python tools without Python.** VisiData is installed through a pinned `uv` that CLUI downloads itself. uv fetches its own Python and keeps everything under `<userData>/tools/_uv`; nothing is installed into the system Python or the home directory. The package version is pinned; its dependencies are resolved at install time.
 - **Native-first installs.** Known tools now use an already-installed binary, then CLUI's own download, then Homebrew/pip/npm/cargo, and only then Docker. Community-template installs follow the same order instead of always building an image. A canceled download stops the install rather than falling through to another route.
 - **Tool lookup.** Native runs, CLI analysis, and install checks search the managed tools folder and the extended system path (Homebrew and version-manager locations), so tools are found when the app is launched from Finder.
 - The setup screen no longer requires Docker or a package manager on platforms where managed tools are available.

@@ -112,6 +112,70 @@ export const MANAGED_TOOLS: readonly ManagedToolEntry[] = [
   },
 ];
 
+/**
+ * `uv` — the Python tool manager CLUI uses to install Python-based tools
+ * without a system Python or pip. It is a runtime for installs only and is
+ * never put on the PATH of tool runs.
+ */
+export const UV_RUNTIME: ManagedToolEntry = {
+  projectKey: '',
+  name: 'uv',
+  binary: 'uv',
+  version: '0.13.10',
+  license: 'MIT OR Apache-2.0',
+  assets: {
+    'darwin-arm64': {
+      url: 'https://github.com/astral-sh/uv/releases/download/0.13.10/uv-aarch64-apple-darwin.tar.gz',
+      size: 14700626,
+      sha256: 'e419bf07533bdbf48795fc793601c834dd79db57a8c49ce8e25cfe3a8639958d',
+      format: 'tar.gz',
+    },
+    'darwin-x64': {
+      url: 'https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-apple-darwin.tar.gz',
+      size: 17489953,
+      sha256: '153e03197588204c04fc4c81cc4bafbfa4280222a385e4ee36a87aeec0ae63b4',
+      format: 'tar.gz',
+    },
+    'linux-x64': {
+      url: 'https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-unknown-linux-musl.tar.gz',
+      size: 18964884,
+      sha256: '5597970380083a340b7983af05a84824b4db1c62b7059c796935b7fd6dc95fd2',
+      format: 'tar.gz',
+    },
+  },
+};
+
+/** A Python package CLUI installs through `uv tool install`, at an exact version. */
+export interface ManagedPythonTool {
+  /** Same key as KnownToolRegistry (`owner--repo`, lowercase). */
+  projectKey: string;
+  /** PyPI package name. */
+  package: string;
+  /** Exact PyPI version. Dependencies are resolved by uv at install time and are not individually pinned. */
+  version: string;
+  /** Console script the package provides (what lands on PATH). */
+  binary: string;
+  /** Python version uv downloads for this tool. */
+  python: string;
+  license: string;
+}
+
+export const MANAGED_PYTHON_TOOLS: readonly ManagedPythonTool[] = [
+  {
+    projectKey: 'saulpw--visidata',
+    package: 'visidata',
+    version: '3.5',
+    binary: 'vd',
+    python: '3.12',
+    license: 'GPL-3.0-only',
+  },
+];
+
+export function findManagedPythonTool(projectKey: string): ManagedPythonTool | null {
+  const key = projectKey.toLowerCase();
+  return MANAGED_PYTHON_TOOLS.find((tool) => tool.projectKey === key) ?? null;
+}
+
 /** The download target for this machine, or null when managed tools are not offered here. */
 export function currentToolTarget(platform: string = process.platform, arch: string = process.arch): ToolTarget | null {
   if (platform === 'darwin' && arch === 'arm64') return 'darwin-arm64';

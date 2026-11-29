@@ -24,10 +24,11 @@ type Internals = {
     verify: ReturnType<typeof vi.fn>;
   };
   managedTools: { canInstall: ReturnType<typeof vi.fn>; install: ReturnType<typeof vi.fn> };
+  pythonTools: { canInstall: ReturnType<typeof vi.fn>; install: ReturnType<typeof vi.fn> };
   prepareNativeRuntime: (entry: unknown, projectId: string, send: (stage: string, message: string) => void) => Promise<{ binary: string; version: string } | null>;
 };
 
-function setup(options: { installed?: boolean; canDownload?: boolean; pm?: string | null; dockerOk?: boolean; downloadError?: string }) {
+function setup(options: { installed?: boolean; canDownload?: boolean; canUv?: boolean; pm?: string | null; dockerOk?: boolean; downloadError?: string }) {
   const checkHealth = vi.fn(async () => ({ ok: options.dockerOk ?? false }));
   const manager = new ProjectManager({ checkHealth } as unknown as DockerManager, '/scripts') as unknown as Internals;
   manager.nativeInstall = {
@@ -41,6 +42,10 @@ function setup(options: { installed?: boolean; canDownload?: boolean; pm?: strin
     install: options.downloadError
       ? vi.fn(async () => { throw new Error(options.downloadError); })
       : vi.fn(async () => '/tools/rg'),
+  };
+  manager.pythonTools = {
+    canInstall: vi.fn(() => options.canUv ?? false),
+    install: vi.fn(async () => '/tools/_uv/bin/vd'),
   };
   const messages: string[] = [];
   const run = (projectKey: string) =>
@@ -93,8 +98,23 @@ describe('ProjectManager.prepareNativeRuntime', () => {
     await expect(run(RIPGREP)).rejects.toThrow(/Could not download rg/);
   });
 
+  it('installs Python tools through the bundled uv, ahead of a package manager', async () => {
+    const { manager, run } = setup({ canUv: true, pm: 'pip' });
+    await expect(run('saulpw--visidata')).resolves.toEqual({ binary: 'vd', version: '1.0' });
+    expect(manager.pythonTools.install).toHaveBeenCalledTimes(1);
+    expect(manager.managedTools.install).not.toHaveBeenCalled();
+    expect(manager.nativeInstall.install).not.toHaveBeenCalled();
+  });
+
+  it('does not use uv on machines where it cannot run', async () => {
+    const { manager, run } = setup({ canUv: false, pm: 'pip' });
+    await expect(run('saulpw--visidata')).resolves.toEqual({ binary: 'vd', version: '1.0' });
+    expect(manager.pythonTools.install).not.toHaveBeenCalled();
+    expect(manager.nativeInstall.install).toHaveBeenCalledTimes(1);
+  });
+
   it('does not offer a download for tools CLUI has no pinned build of', async () => {
-    const { manager, run } = setup({ canDownload: true, pm: 'brew' });
+    const { manager, run } = setup({ canDownload: true, canUv: true, pm: 'brew' });
     await expect(run(FFMPEG)).resolves.toEqual({ binary: 'ffmpeg', version: '1.0' });
     expect(manager.managedTools.install).not.toHaveBeenCalled();
     expect(manager.nativeInstall.install).toHaveBeenCalledTimes(1);

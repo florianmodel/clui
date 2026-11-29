@@ -16,8 +16,8 @@
 - `EXEC_RUN` and `FILE_COPY` are legacy escape hatches and must remain disabled. Schema execution is the only execution boundary.
 - Every native schema run and every schema run with renderer-selected host paths requires one main-process consent dialog showing the complete resolved command plus separate read/write paths. Re-check the sender after the async dialog and clear active state on cancellation or errors before any copy, mount, or spawn.
 - Renderer event subscriptions always return cleanup functions and effects use them (see `useIPC.ts`).
-- Managed tools (`packages/main/src/tools/`): every download is pinned in `ManagedToolRegistry` (exact URL, size, SHA-256) — never resolve "latest", never accept a URL, version, or hash from the renderer. Archives are never unpacked to disk; only the one matching binary is written, to a path built from main-owned constants. A file reaches its final path only after checksum and executable-format checks pass. Runs of managed tools still go through the native consent dialog.
-- Adversarial-input regression tests live beside the guards: `SchemaValidator.security.test.ts`, `binding-guard.test.ts`, `HistoryStore.security.test.ts`, `tools/__tests__/ManagedToolStore.security.test.ts`. Add matching tests for any new guard.
+- Managed tools (`packages/main/src/tools/`): every download is pinned in `ManagedToolRegistry` (exact URL, size, SHA-256) — never resolve "latest", never accept a URL, version, or hash from the renderer. Archives are never unpacked to disk; only the one matching binary is written, to a path built from main-owned constants. A file reaches its final path only after checksum and executable-format checks pass. Python tools are installed only through the pinned `uv` (`PythonToolInstaller`) at an exact package version, with every uv directory under `<userData>/tools/_uv`, managed Python only, and an allowlisted environment; their dependencies are resolved by uv and are not individually pinned. Runs of managed tools still go through the native consent dialog.
+- Adversarial-input regression tests live beside the guards: `SchemaValidator.security.test.ts`, `binding-guard.test.ts`, `HistoryStore.security.test.ts`, `tools/__tests__/ManagedToolStore.security.test.ts`, `tools/__tests__/PythonToolInstaller.test.ts`. Add matching tests for any new guard.
 
 ## Verify by change
 
@@ -86,10 +86,11 @@ clui/                              # repo root (also Electron app root — "main
 │   │       ├── registry/TemplateRegistry.ts  # Community schema lookup (validated before use)
 │   │       ├── runtime/SystemPath.ts     # PATH resolution + allowlisted child env
 │   │       ├── tools/                    # App-managed tool downloads (no Homebrew/Docker needed)
-│   │       │   ├── ManagedToolRegistry.ts  # Pinned URL + size + SHA-256 per platform (yt-dlp, pandoc, ripgrep)
+│   │       │   ├── ManagedToolRegistry.ts  # Pinned binaries (yt-dlp, pandoc, ripgrep), pinned uv, pinned Python tool versions (visidata)
 │   │       │   ├── ToolDownloader.ts       # Bounded, host-allowlisted, checksum-verified download
 │   │       │   ├── ToolArchive.ts          # In-memory single-binary extraction + Mach-O/ELF check
-│   │       │   └── ManagedToolStore.ts     # <userData>/tools/<name>/<version>/<binary>, atomic install, cancel
+│   │       │   ├── ManagedToolStore.ts     # <userData>/tools/<name>/<version>/<binary>, atomic install, cancel
+│   │       │   └── PythonToolInstaller.ts  # Python tools via the pinned uv, isolated under <userData>/tools/_uv
 │   │       ├── voice/VoiceServiceClient.ts   # Loopback-only local transcription service client
 │   │       └── web/
 │   │           ├── WebAppDetector.ts     # package.json heuristics → WebAppDefinition

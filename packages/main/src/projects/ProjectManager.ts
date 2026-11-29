@@ -23,7 +23,7 @@ import type { KnownToolEntry } from '../native/KnownToolRegistry.js';
 import { getProjectsDir } from '../paths.js';
 import { ExecutorRouter } from '../executor/ExecutorRouter.js';
 import { chooseInstallMode } from './install-mode.js';
-import { findManagedTool, managedToolStore, type ManagedToolStore } from '../tools/index.js';
+import { findManagedPythonTool, findManagedTool, managedToolStore, pythonToolInstaller, type ManagedToolStore, type PythonToolInstaller } from '../tools/index.js';
 import { InstallStateStore } from './InstallStateStore.js';
 import { WorkflowVerifier } from './WorkflowVerifier.js';
 import { SchemaValidator } from '../analyzer/SchemaValidator.js';
@@ -49,6 +49,7 @@ export class ProjectManager {
   private registry: TemplateRegistry;
   private nativeInstall: NativeInstallManager;
   private managedTools: ManagedToolStore;
+  private pythonTools: PythonToolInstaller;
   private installState = new InstallStateStore();
   private verifier = new WorkflowVerifier();
   private executorRouter: ExecutorRouter;
@@ -66,6 +67,7 @@ export class ProjectManager {
     this.registry = new TemplateRegistry();
     this.nativeInstall = new NativeInstallManager();
     this.managedTools = managedToolStore();
+    this.pythonTools = pythonToolInstaller();
     this.executorRouter = new ExecutorRouter(docker);
     this.confirmWebAppScripts = options?.confirmWebAppScripts;
   }
@@ -587,6 +589,7 @@ export class ProjectManager {
 
   cancelInstallation(projectId: string): boolean {
     if (this.webApps.cancelInstall(projectId)) return true;
+    if (this.pythonTools.cancel(projectId)) return true;
     if (this.managedTools.cancel(projectId)) return true;
     return this.nativeInstall.cancel(projectId);
   }
@@ -700,6 +703,22 @@ export class ProjectManager {
   }
 
   /**
+   * How CLUI can install this tool by itself on this machine: a pinned binary
+   * download, or a Python package through the bundled uv. Null when neither applies.
+   */
+  private managedInstallFor(projectKey: string): ((key: string, onLog: (message: string) => void) => Promise<string>) | null {
+    const binary = findManagedTool(projectKey);
+    if (binary && this.managedTools.canInstall(binary)) {
+      return (key, onLog) => this.managedTools.install(binary, key, onLog);
+    }
+    const python = findManagedPythonTool(projectKey);
+    if (python && this.pythonTools.canInstall()) {
+      return (key, onLog) => this.pythonTools.install(python, key, onLog);
+    }
+    return null;
+  }
+
+  /**
    * Native-first runtime setup for known tools. Returns the verified binary,
    * or null when the project should use Docker instead.
    */
@@ -712,8 +731,8 @@ export class ProjectManager {
 
     send('installing', `Checking if ${knownEntry.binary} is already installed…`);
     const alreadyInstalled = await this.nativeInstall.isInstalled(knownEntry.binary, knownEntry.verifyArgs);
-    const managed = findManagedTool(knownEntry.projectKey);
-    const canDownload = !alreadyInstalled.installed && !!managed && this.managedTools.canInstall(managed);
+    const download = alreadyInstalled.installed ? null : this.managedInstallFor(knownEntry.projectKey);
+    const canDownload = !!download;
     const pm = alreadyInstalled.installed ? null : await this.nativeInstall.pickPackageManager(knownEntry.install);
     const hasNativeRoute = alreadyInstalled.installed || canDownload || !!pm;
     const mode = chooseInstallMode({
@@ -737,10 +756,10 @@ export class ProjectManager {
       send('installing', `${knownEntry.binary} already installed (${alreadyInstalled.version ?? 'ok'}) ✓`);
     } else {
       let installed = false;
-      if (canDownload && managed) {
+      if (download) {
         // Order: CLUI's own pinned download first, then a package manager.
         try {
-          await this.managedTools.install(managed, projectId, (message) => send('installing', message));
+          await download(projectId, (message) => send('installing', message));
           installed = true;
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
