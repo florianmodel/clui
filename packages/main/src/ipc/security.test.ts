@@ -1,0 +1,123 @@
+import { describe, expect, it } from 'vitest';
+import type { BrowserWindow } from 'electron';
+import { assertMainFrameSender, confirmExecutionConsent, rejectLegacyLowLevelExecution, rejectUnmanagedFileCopy, requiresExecutionConsent, summarizeRunPaths } from './security.js';
+
+describe('IPC security guards', () => {
+  const mainFrame = {};
+  const webContents = { mainFrame };
+  const win = { isDestroyed: () => false, webContents } as unknown as BrowserWindow;
+  const event = { sender: webContents, senderFrame: mainFrame } as never;
+
+  it('accepts only the live top-level CLUI renderer', () => {
+    expect(() => assertMainFrameSender(event, win)).not.toThrow();
+    expect(() => assertMainFrameSender({ sender: {}, senderFrame: mainFrame } as never, win)).toThrow();
+    expect(() => assertMainFrameSender({ sender: webContents, senderFrame: {} } as never, win)).toThrow();
+    expect(() => assertMainFrameSender(event, null)).toThrow();
+  });
+
+  it('rejects legacy arbitrary command and copy entry points', () => {
+    expect(() => rejectLegacyLowLevelExecution()).toThrow(/validated workflow/);
+    expect(() => rejectUnmanagedFileCopy()).toThrow(/Unmanaged/);
+  });
+
+  it('requires consent for every native or host-path execution', () => {
+    expect(requiresExecutionConsent('Native', false, [])).toBe(true);
+    expect(requiresExecutionConsent('Docker', false, ['/tmp/input'])).toBe(true);
+    expect(requiresExecutionConsent('Docker', true, [])).toBe(true);
+    expect(requiresExecutionConsent('Docker', false, [])).toBe(false);
+  });
+
+  it('gates execution on the native response and rechecks a replaced frame', async () => {
+    let acceptedOptions: Electron.MessageBoxOptions | undefined;
+    const show = async (_window: BrowserWindow, options: Electron.MessageBoxOptions) => {
+      acceptedOptions = options;
+      return { response: 0, checkboxChecked: false };
+    };
+    expect(await confirmExecutionConsent(event, () => win, {
+      executorName: 'Docker', workflowName: 'Convert', command: 'tool --input /tmp/in --output /tmp/out',
+      pathLines: ['  • Read: /tmp/in', '  • Write: /tmp/out'],
+    }, show)).toBe(true);
+    expect(acceptedOptions?.detail).toContain('tool --input /tmp/in --output /tmp/out');
+    expect(acceptedOptions?.detail).toContain('Read: /tmp/in');
+    expect(acceptedOptions?.detail).toContain('Write: /tmp/out');
+
+    expect(acceptedOptions?.title).toBe('Convert?');
+    expect(acceptedOptions?.type).toBe('question');
+    expect(acceptedOptions?.message).toBe('CLUI will read in and save the result to out.');
+    expect(acceptedOptions?.detail).toContain('with your user permissions');
+    expect(acceptedOptions?.buttons).toEqual(['Continue', 'Cancel']);
+    expect(acceptedOptions?.defaultId).toBe(1);
+    expect(acceptedOptions?.cancelId).toBe(1);
+
+    await confirmExecutionConsent(event, () => win, {
+      executorName: 'Docker', workflowName: 'Convert', command: 'tool',
+      pathLines: ['  • Read: C:\\Users\\me\\clip.mp4', '  • Write: C:\\Users\\me\\Desktop'], supportTier: 'experimental',
+    }, show);
+    expect(acceptedOptions?.message).toBe("CLUI will read clip.mp4 and save the result to Desktop. CLUI hasn't tested this tool yet.");
+
+    await confirmExecutionConsent(event, () => win, {
+      executorName: 'Docker', workflowName: 'Clean up', command: 'rm -rf x', pathLines: [], dangerous: true,
+    }, show);
+    expect(acceptedOptions?.type).toBe('warning');
+    expect(acceptedOptions?.message).toContain('powerful shell commands');
+    expect(acceptedOptions?.buttons).toEqual(['Run anyway', 'Cancel']);
+
+    // A hostile schema must not be able to turn the run button into a fake "Cancel".
+    let spoofOptions: Electron.MessageBoxOptions | undefined;
+    await confirmExecutionConsent(event, () => win, {
+      executorName: 'Native', workflowName: 'Cancel', command: 'tool', pathLines: [],
+    }, async (_w, options) => { spoofOptions = options; return { response: 1, checkboxChecked: false }; });
+    expect(spoofOptions?.buttons).toEqual(['Continue', 'Cancel']);
+
+    const cancel = async () => ({ response: 1, checkboxChecked: false });
+    expect(await confirmExecutionConsent(event, () => win, {
+      executorName: 'Native', workflowName: 'Convert', command: 'node -e "x"',
+      pathLines: ['  • Read: /tmp/in.mp4', '  • Write: /tmp/out'],
+    }, cancel)).toBe(false);
+
+    await expect(confirmExecutionConsent(event, () => win, {
+      executorName: 'Native', workflowName: 'Convert', command: 'node -e "x"', pathLines: [],
+    }, async () => { throw new Error('dialog failed'); })).rejects.toThrow('dialog failed');
+
+    let release!: (value: { response: number; checkboxChecked: boolean }) => void;
+    const pending = new Promise<{ response: number; checkboxChecked: boolean }>((resolve) => { release = resolve; });
+    const changingWindow = { current: win as BrowserWindow | null };
+    const confirmation = confirmExecutionConsent(event, () => changingWindow.current, {
+      executorName: 'Native', workflowName: 'Convert', command: 'node -e "x"', pathLines: [],
+    }, async () => pending);
+    changingWindow.current = null;
+    release({ response: 0, checkboxChecked: false });
+    await expect(confirmation).rejects.toThrow(/CLUI window/);
+  });
+
+  it('shows a sanitized, length-capped, sentence-case job name in the title and flags changed runs', async () => {
+    let options: Electron.MessageBoxOptions | undefined;
+    const show = async (_w: BrowserWindow, o: Electron.MessageBoxOptions) => { options = o; return { response: 1, checkboxChecked: false }; };
+    const base = { executorName: 'Docker', command: 'tool', pathLines: ['  • Read: /tmp/clip.mp4', '  • Write: /tmp/Desktop'] };
+
+    await confirmExecutionConsent(event, () => win, { ...base, workflowName: 'Compress Video' }, show);
+    expect(options?.title).toBe('Compress video?');
+    expect(options?.message).toBe('CLUI will read clip.mp4 and save the result to Desktop.');
+    await confirmExecutionConsent(event, () => win, { ...base, workflowName: 'Merge PDF Files' }, show);
+    expect(options?.title).toBe('Merge PDF files?');
+
+    await confirmExecutionConsent(event, () => win, { ...base, workflowName: 'Compress\u202Egnp.exe\u0000\n\u200Fvideo\u2066' }, show);
+    expect(options?.title).toBe('Compressgnp.exevideo?');
+    expect(options?.title).not.toMatch(/[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/);
+    expect(options?.buttons).toEqual(['Continue', 'Cancel']);
+
+    await confirmExecutionConsent(event, () => win, { ...base, workflowName: 'A'.repeat(200) }, show);
+    expect(options?.title).toBe(`${'A'.repeat(59)}\u2026?`);
+
+    await confirmExecutionConsent(event, () => win, { ...base, workflowName: 'Convert', changed: true }, show);
+    expect(options?.message).toContain('CLUI changed how this runs after the last attempt.');
+    await confirmExecutionConsent(event, () => win, { ...base, workflowName: 'Convert' }, show);
+    expect(options?.message).not.toContain('changed how this runs');
+  });
+
+  it('summarizes what a run reads and writes in one plain sentence', () => {
+    expect(summarizeRunPaths(['/Users/me/Pictures/IMG_1.HEIC'], ['/Users/me/Desktop'])).toBe('CLUI will read IMG_1.HEIC and save the result to Desktop.');
+    expect(summarizeRunPaths([], ['/Users/me/Desktop'])).toBe('CLUI will write to Desktop.');
+    expect(summarizeRunPaths([], [])).toBeNull();
+  });
+});

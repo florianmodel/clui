@@ -63,9 +63,12 @@ export function buildAppMenu(getWindow: () => BrowserWindow | null): void {
           click: () => getWindow()?.webContents.send('menu:toggleLogs'),
         },
         { type: 'separator' as const },
-        { role: 'reload' as const },
-        { role: 'forceReload' as const },
-        { role: 'toggleDevTools' as const },
+        // Developer items only in development builds.
+        ...(app.isPackaged ? [] : [
+          { role: 'reload' as const },
+          { role: 'forceReload' as const },
+          { role: 'toggleDevTools' as const },
+        ]),
         { type: 'separator' as const },
         { role: 'resetZoom' as const },
         { role: 'zoomIn' as const },

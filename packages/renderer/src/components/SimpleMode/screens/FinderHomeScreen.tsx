@@ -1,272 +1,123 @@
-import { useEffect, useState } from 'react';
-import type { RecentFolder, FolderKind, RecentFile, FileKind } from '@gui-bridge/shared';
+import { useEffect, useMemo, useState } from 'react';
+import type { RecentFolder, RecentFile } from '@gui-bridge/shared';
+import { BackButton, Button, Icon, Notice, iconForText } from '../../ui/index.js';
+import type { IconName } from '../../ui/index.js';
+import './Finder.css';
 
 interface Props {
   onOpenFolder: (folderPath: string) => void;
   onOpenFile: (filePath: string) => void;
+  onBack: () => void;
 }
 
-function kindIcon(kind: FolderKind): string {
-  if (kind === 'node') return '🟢';
-  if (kind === 'python') return '🐍';
-  if (kind === 'rust') return '🦀';
-  if (kind === 'media-heavy') return '🗂';
-  if (kind === 'mixed') return '🧩';
-  return '📁';
+interface RecentItem {
+  key: string;
+  path: string;
+  name: string;
+  summary: string;
+  icon: IconName;
+  isFolder: boolean;
+  lastOpenedAt: string;
 }
 
-function fileKindIcon(kind: FileKind): string {
-  if (kind === 'image') return '🖼️';
-  if (kind === 'video') return '🎬';
-  if (kind === 'audio') return '🎵';
-  if (kind === 'document') return '📄';
-  if (kind === 'data') return '📊';
-  return '📎';
+function toItems(folders: RecentFolder[], files: RecentFile[]): RecentItem[] {
+  const items: RecentItem[] = [
+    ...folders.map((f): RecentItem => ({
+      key: `d:${f.folderPath}`, path: f.folderPath, name: f.folderName, summary: f.summary,
+      icon: 'folder', isFolder: true, lastOpenedAt: f.lastOpenedAt,
+    })),
+    ...files.map((f): RecentItem => ({
+      key: `f:${f.filePath}`, path: f.filePath, name: f.fileName, summary: f.summary,
+      icon: iconForText(f.fileName), isFolder: false, lastOpenedAt: f.lastOpenedAt,
+    })),
+  ];
+  return items.sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt));
 }
 
-export function FinderHomeScreen({ onOpenFolder, onOpenFile }: Props) {
-  const [recents, setRecents] = useState<RecentFolder[]>([]);
-  const [recentFiles, setRecentFiles] = useState<RecentFile[]>([]);
+export function FinderHomeScreen({ onOpenFolder, onOpenFile, onBack }: Props) {
+  const [folders, setFolders] = useState<RecentFolder[]>([]);
+  const [files, setFiles] = useState<RecentFile[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    void window.electronAPI.folder.listRecents().then((res) => setRecents(res.recents));
-    void window.electronAPI.files.listRecents().then((res) => setRecentFiles(res.recents));
+    let alive = true;
+    (async () => {
+      try {
+        const [f, g] = await Promise.all([
+          window.electronAPI.folder.listRecents(),
+          window.electronAPI.files.listRecents(),
+        ]);
+        if (!alive) return;
+        setFolders(f.recents);
+        setFiles(g.recents);
+      } catch {
+        if (alive) setError('CLUI could not load your recent items. You can still choose a file or folder below.');
+      } finally {
+        if (alive) setLoading(false);
+      }
+    })();
+    return () => { alive = false; };
   }, []);
 
-  async function handleBrowse() {
-    const result = await window.electronAPI.files.pick({
-      title: 'Choose folder',
-      properties: ['openDirectory'],
-    });
-    if (!result.canceled && result.filePaths[0]) {
-      onOpenFolder(result.filePaths[0]);
-    }
-  }
+  const items = useMemo(() => toItems(folders, files), [folders, files]);
 
-  async function handleBrowseFile() {
-    const result = await window.electronAPI.files.pick({
-      title: 'Choose file',
-      properties: ['openFile'],
-    });
-    if (!result.canceled && result.filePaths[0]) {
-      onOpenFile(result.filePaths[0]);
+  async function pick(kind: 'file' | 'folder') {
+    try {
+      const result = await window.electronAPI.files.pick({
+        title: kind === 'file' ? 'Choose file' : 'Choose folder',
+        properties: [kind === 'file' ? 'openFile' : 'openDirectory'],
+      });
+      if (result.canceled || !result.filePaths[0]) return;
+      if (kind === 'file') onOpenFile(result.filePaths[0]);
+      else onOpenFolder(result.filePaths[0]);
+    } catch {
+      setError('CLUI could not open the picker. Please try again.');
     }
   }
 
   return (
-    <div style={styles.root}>
-      <div style={styles.content}>
-        <div style={styles.badge}>Finder mode</div>
-        <div style={styles.title}>Choose a folder</div>
-        <div style={styles.subtitle}>
-          CLUI will explain what it sees in the folder and show safe things you can do there.
-        </div>
-
-        <div style={styles.primaryActions}>
-          <button type="button" style={styles.primaryBtn} onClick={handleBrowse}>
-            Choose folder…
-          </button>
-          <button type="button" style={styles.secondaryBtn} onClick={handleBrowseFile}>
-            Choose file…
-          </button>
-        </div>
-
-        <div style={styles.panel}>
-          <div style={styles.panelTitle}>Recent folders</div>
-          {recents.length === 0 ? (
-            <div style={styles.emptyState}>No recent folders yet. Pick one to get started.</div>
-          ) : (
-            <div style={styles.recentsList}>
-              {recents.map((recent) => (
-                <button
-                  key={recent.folderPath}
-                  type="button"
-                  style={styles.recentCard}
-                  onClick={() => onOpenFolder(recent.folderPath)}
-                >
-                  <div style={styles.recentIcon}>{kindIcon(recent.kind)}</div>
-                  <div style={styles.recentInfo}>
-                    <div style={styles.recentName}>{recent.folderName}</div>
-                    <div style={styles.recentPath}>{recent.folderPath}</div>
-                    <div style={styles.recentSummary}>{recent.summary}</div>
-                  </div>
-                  <div style={styles.recentArrow}>→</div>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div style={styles.panel}>
-          <div style={styles.panelTitle}>Recent files</div>
-          {recentFiles.length === 0 ? (
-            <div style={styles.emptyState}>No recent files yet. Pick one to inspect it here.</div>
-          ) : (
-            <div style={styles.recentsList}>
-              {recentFiles.map((recent) => (
-                <button
-                  key={recent.filePath}
-                  type="button"
-                  style={styles.recentCard}
-                  onClick={() => onOpenFile(recent.filePath)}
-                >
-                  <div style={styles.recentIcon}>{fileKindIcon(recent.kind)}</div>
-                  <div style={styles.recentInfo}>
-                    <div style={styles.recentName}>{recent.fileName}</div>
-                    <div style={styles.recentPath}>{recent.filePath}</div>
-                    <div style={styles.recentSummary}>{recent.summary}</div>
-                  </div>
-                  <div style={styles.recentArrow}>→</div>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+    <div className="ui-page ui-page--narrow">
+      <BackButton onClick={onBack} label="Home" />
+      <div className="ui-stack" style={{ gap: 8 }}>
+        <h1 className="ui-h1">Start from a file or folder</h1>
+        <p className="ui-lead">CLUI will explain what it sees and suggest things you can do with it.</p>
       </div>
+
+      <div className="finder-pick">
+        <Button icon="file" onClick={() => void pick('file')}>Choose a file…</Button>
+        <Button icon="folder" onClick={() => void pick('folder')}>Choose a folder…</Button>
+      </div>
+
+      {error && <Notice tone="danger">{error}</Notice>}
+
+      <section className="ui-stack" aria-labelledby="finder-recent">
+        <h2 id="finder-recent" className="ui-label">Recent</h2>
+        {loading ? (
+          <div className="ui-row ui-muted ui-small" role="status"><span className="ui-spinner" aria-hidden /> Loading…</div>
+        ) : items.length === 0 ? (
+          <p className="ui-muted ui-small">Nothing here yet.</p>
+        ) : (
+          <div className="ui-stack" style={{ gap: 8 }}>
+            {items.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                className="ui-card ui-card--interactive"
+                title={item.path}
+                onClick={() => (item.isFolder ? onOpenFolder(item.path) : onOpenFile(item.path))}
+              >
+                <Icon name={item.icon} size={20} />
+                <span className="finder-recent__text">
+                  <span className="finder-recent__name">{item.name}</span>
+                  {item.summary && <span className="ui-muted ui-small finder-recent__line">{item.summary}</span>}
+                  <span className="ui-muted finder-recent__path"><bdi>{item.path}</bdi></span>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
-
-const styles: Record<string, React.CSSProperties> = {
-  root: {
-    flex: 1,
-    display: 'flex',
-    justifyContent: 'center',
-    padding: '32px 24px',
-  },
-  content: {
-    width: '100%',
-    maxWidth: 760,
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 18,
-  },
-  badge: {
-    alignSelf: 'flex-start',
-    padding: '4px 10px',
-    borderRadius: 999,
-    background: 'var(--accent-dim)',
-    color: 'var(--text)',
-    fontSize: 11,
-    fontWeight: 700,
-    textTransform: 'uppercase' as const,
-    letterSpacing: '0.06em',
-  },
-  title: {
-    fontSize: 32,
-    fontWeight: 800,
-    color: 'var(--text)',
-    letterSpacing: '-0.03em',
-  },
-  subtitle: {
-    maxWidth: 560,
-    color: 'var(--text-muted)',
-    fontSize: 15,
-    lineHeight: 1.6,
-  },
-  primaryBtn: {
-    padding: '12px 18px',
-    borderRadius: 12,
-    border: 'none',
-    background: 'var(--accent)',
-    color: 'var(--bg)',
-    fontSize: 14,
-    fontWeight: 700,
-    fontFamily: 'inherit',
-  },
-  secondaryBtn: {
-    padding: '12px 18px',
-    borderRadius: 12,
-    border: '1px solid var(--border)',
-    background: 'var(--surface)',
-    color: 'var(--text)',
-    fontSize: 14,
-    fontWeight: 700,
-    fontFamily: 'inherit',
-  },
-  primaryActions: {
-    display: 'flex',
-    gap: 12,
-    flexWrap: 'wrap' as const,
-    alignSelf: 'flex-start',
-  },
-  panel: {
-    marginTop: 6,
-    padding: '18px',
-    borderRadius: 18,
-    background: 'var(--surface)',
-    border: '1px solid var(--border)',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 14,
-  },
-  panelTitle: {
-    fontSize: 12,
-    fontWeight: 700,
-    color: 'var(--text-muted)',
-    textTransform: 'uppercase' as const,
-    letterSpacing: '0.08em',
-  },
-  emptyState: {
-    color: 'var(--text-muted)',
-    fontSize: 13,
-  },
-  recentsList: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 10,
-  },
-  recentCard: {
-    width: '100%',
-    display: 'flex',
-    alignItems: 'center',
-    gap: 14,
-    padding: '14px 16px',
-    borderRadius: 14,
-    border: '1px solid var(--border)',
-    background: 'var(--surface-2)',
-    color: 'var(--text)',
-    textAlign: 'left' as const,
-    fontFamily: 'inherit',
-  },
-  recentIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    background: 'var(--surface)',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    fontSize: 18,
-    flexShrink: 0,
-  },
-  recentInfo: {
-    flex: 1,
-    minWidth: 0,
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 2,
-  },
-  recentName: {
-    fontSize: 14,
-    fontWeight: 700,
-    color: 'var(--text)',
-  },
-  recentPath: {
-    fontSize: 11,
-    color: 'var(--text-muted)',
-    fontFamily: 'var(--font-mono)',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap' as const,
-  },
-  recentSummary: {
-    fontSize: 12,
-    color: 'var(--text-muted)',
-  },
-  recentArrow: {
-    fontSize: 18,
-    color: 'var(--text-muted)',
-    flexShrink: 0,
-  },
-};

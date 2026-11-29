@@ -2,11 +2,15 @@
 // Matches the ElectronAPI interface in packages/main/src/preload.ts.
 
 import type {
+  AssistantAPI,
+  CreationsAPI,
+  OpenRouterAuthAPI,
   DockerBuildRequest,
   DockerBuildResponse,
   DockerHealthResponse,
   ExecRunRequest,
   ExecRunResponse,
+  ExecPreviewResponse,
   ExecLogEvent,
   ExecCompleteEvent,
   FilePickRequest,
@@ -29,14 +33,24 @@ import type {
   ExecAutofixRequest,
   ExecAutofixResponse,
   SchemaSaveRequest,
+  SchemaSaveFixedJobRequest,
+  ToolRepairEvent,
   SchemaSaveResponse,
   GithubSearchRequest,
   GithubSearchResponse,
   ProjectInstallRequest,
   ProjectInstallResponse,
+  ProjectInstallCancelRequest,
+  ProjectInstallCancelResponse,
   ProjectListResponse,
   ProjectGetRequest,
   ProjectGetResponse,
+  ProjectLaunchRequest,
+  ProjectLaunchResponse,
+  ProjectWebAttachRequest,
+  ProjectWebViewResponse,
+  ProjectWebBoundsRequest,
+  ProjectWebDetachRequest,
   ProjectRemoveRequest,
   ProjectGenerateUiRequest,
   ProjectGenerateUiResponse,
@@ -81,6 +95,9 @@ import type {
 declare global {
   interface Window {
     electronAPI: {
+      assistant: AssistantAPI;
+      creations: CreationsAPI;
+      openrouterAuth: OpenRouterAuthAPI;
       app: {
         getDesktopPath: () => Promise<string>;
         notify: (req: AppNotifyRequest) => Promise<void>;
@@ -97,6 +114,7 @@ declare global {
       exec: {
         run: (req: ExecRunRequest) => Promise<ExecRunResponse>;
         schemaRun: (req: ExecSchemaRunRequest) => Promise<ExecRunResponse>;
+        preview: (req: ExecSchemaRunRequest) => Promise<ExecPreviewResponse>;
         cancel: () => Promise<void>;
         autofix: (req: ExecAutofixRequest) => Promise<ExecAutofixResponse>;
       };
@@ -104,6 +122,7 @@ declare global {
         load: (req: SchemaLoadRequest) => Promise<SchemaLoadResponse>;
         generate: (req: SchemaGenerateRequest) => Promise<SchemaGenerateResponse>;
         save: (req: SchemaSaveRequest) => Promise<SchemaSaveResponse>;
+        saveFixedJob: (req: SchemaSaveFixedJobRequest) => Promise<SchemaSaveResponse>;
       };
       analyzer: {
         run: (req: AnalyzerRunRequest) => Promise<AnalyzerRunResponse>;
@@ -146,10 +165,15 @@ declare global {
       };
       projects: {
         install: (req: ProjectInstallRequest) => Promise<ProjectInstallResponse>;
+        cancelInstall: (req: ProjectInstallCancelRequest) => Promise<ProjectInstallCancelResponse>;
         list: () => Promise<ProjectListResponse>;
         get: (req: ProjectGetRequest) => Promise<ProjectGetResponse>;
         remove: (req: ProjectRemoveRequest) => Promise<{ ok: boolean; error?: string }>;
         openFolder: (projectId: string) => Promise<void>;
+        launch: (req: ProjectLaunchRequest) => Promise<ProjectLaunchResponse>;
+        attachWebView: (req: ProjectWebAttachRequest) => Promise<ProjectWebViewResponse>;
+        updateWebViewBounds: (req: ProjectWebBoundsRequest) => Promise<ProjectWebViewResponse>;
+        detachWebView: (req: ProjectWebDetachRequest) => Promise<ProjectWebViewResponse>;
         generateUi: (req: ProjectGenerateUiRequest) => Promise<ProjectGenerateUiResponse>;
         improve: (req: ProjectImproveRequest) => Promise<ProjectImproveResponse>;
         addWorkflow: (req: WorkflowAddRequest) => Promise<WorkflowAddResponse>;
@@ -166,6 +190,7 @@ declare global {
         folderRunComplete: (callback: (event: FolderRunCompleteEvent) => void) => () => void;
         folderRunUrl: (callback: (event: FolderRunUrlEvent) => void) => () => void;
         analysisProgress: (callback: (event: AnalysisProgressEvent) => void) => () => void;
+        toolRepair: (callback: (event: ToolRepairEvent) => void) => () => void;
         installProgress: (callback: (event: InstallProgressEvent) => void) => () => void;
         dockerStatus: (callback: (event: DockerStatusEvent) => void) => () => void;
         menuAction: (callback: (action: string) => void) => () => void;

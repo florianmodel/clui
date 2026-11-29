@@ -3,7 +3,9 @@ import * as path from 'path';
 import type { InputBinding, ResolvedExecution } from '@gui-bridge/shared';
 import { DockerManager } from '../docker/DockerManager.js';
 import type { ExecutionResult, LogCallback } from '../docker/DockerManager.js';
+import { deliverOutputs } from './output-delivery.js';
 import type { IExecutor, ExecuteOptions, CaptureResult } from './IExecutor.js';
+import { assertSafeBindingIds } from './binding-guard.js';
 
 /**
  * Executor strategy that runs commands inside Docker containers.
@@ -23,6 +25,7 @@ export class DockerExecutor implements IExecutor {
     onLog: LogCallback,
   ): Promise<ExecutionResult> {
     const { inputBindings = [], outputDir, env, timeoutMs } = opts;
+    assertSafeBindingIds(inputBindings);
 
     const tempOutputDir = this.docker.createTempDir('output');
     const fileBindings = inputBindings.filter((binding) => binding.type === 'file_input');
@@ -61,7 +64,6 @@ export class DockerExecutor implements IExecutor {
           outputDir: tempOutputDir,
           extraVolumes,
           entrypoint,
-          network: 'bridge',
           env,
           timeout: timeoutMs,
         },
@@ -69,15 +71,7 @@ export class DockerExecutor implements IExecutor {
       );
 
       // If caller wants outputs in a specific dir, copy them there
-      let outputFiles = result.outputFiles;
-      if (outputDir && result.outputFiles.length > 0) {
-        fs.mkdirSync(outputDir, { recursive: true });
-        outputFiles = result.outputFiles.map((src) => {
-          const dest = path.join(outputDir, path.basename(src));
-          fs.copyFileSync(src, dest);
-          return dest;
-        });
-      }
+      const outputFiles = outputDir ? deliverOutputs(result.outputFiles, outputDir) : result.outputFiles;
 
       return { ...result, outputFiles };
     } finally {

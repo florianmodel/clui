@@ -3,6 +3,7 @@ import { promisify } from 'util';
 import * as path from 'path';
 import type { CapabilityDump } from '@gui-bridge/shared';
 import { StackDetector } from './StackDetector.js';
+import { executableSearchPath } from '../runtime/SystemPath.js';
 import { ReadmeParser } from './ReadmeParser.js';
 import { HelpParser } from './introspectors/HelpParser.js';
 
@@ -165,7 +166,8 @@ export class NativeAnalyzer {
     timeoutMs: number,
   ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
     return new Promise((resolve) => {
-      const proc = spawn(cmd[0], cmd.slice(1));
+      // Same search path as NativeExecutor, so app-managed and Homebrew tools resolve.
+      const proc = spawn(cmd[0], cmd.slice(1), { env: { ...process.env, PATH: executableSearchPath() } });
       const stdout: Buffer[] = [];
       const stderr: Buffer[] = [];
 

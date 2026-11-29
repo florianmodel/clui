@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import type { ErrorRecord } from '@gui-bridge/shared';
+import { FeedbackSection } from '../common/FeedbackSection.js';
 
 interface Props {
   onClose?: () => void;
@@ -239,6 +240,8 @@ export function Settings({ onClose, theme = 'dark', onToggleTheme, uiMode = 'sim
           </div>
         </section>
       )}
+
+      <FeedbackSection />
 
       {/* Error Log (developer / testing section) */}
       <section style={styles.section}>

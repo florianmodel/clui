@@ -1,0 +1,13 @@
+.rs-head { display: flex; align-items: center; gap: 12px; }
+.rs-check { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--surface-3); color: var(--text); flex-shrink: 0; }
+.rs-big { display: flex; flex-direction: column; gap: 16px; }
+.rs-preview { display: grid; place-items: center; width: 100%; height: 220px; border-radius: var(--radius-md); background: var(--surface-2); color: var(--text-muted); overflow: hidden; }
+.rs-preview img { width: 100%; height: 100%; object-fit: contain; }
+.rs-name { font-size: var(--fs-lg); font-weight: 600; overflow-wrap: anywhere; }
+.rs-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; }
+.rs-thumb { display: grid; place-items: center; width: 40px; height: 40px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-muted); flex-shrink: 0; overflow: hidden; }
+.rs-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.rs-grow { flex: 1; min-width: 0; }
+.rs-row .rs-name { font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rs-footer { display: flex; gap: 8px; justify-content: flex-end; padding-top: 8px; }
+.rs-summary { margin: 0; font-size: var(--fs-md); font-weight: 600; font-variant-numeric: tabular-nums; }

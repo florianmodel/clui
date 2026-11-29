@@ -71,6 +71,44 @@ describe('GitHubClient.search', () => {
     });
   });
 
+  it('resolves a full GitHub URL through the exact repository endpoint', async () => {
+    mockFetch(200, makeGitHubItem({
+      name: 'localATS',
+      full_name: '0xnbk/localATS',
+      owner_login: '0xnbk',
+    }));
+
+    const res = await client.search('https://github.com/0xnbk/localATS');
+
+    expect(res.ok).toBe(true);
+    expect(res.results?.map((item) => item.fullName)).toEqual(['0xnbk/localATS']);
+    expect(fetch).toHaveBeenCalledWith(
+      'https://api.github.com/repos/0xnbk/localATS',
+      expect.any(Object),
+    );
+  });
+
+  it('ranks punctuation-insensitive exact repository names above more popular partial matches', async () => {
+    mockFetch(200, {
+      items: [
+        makeGitHubItem({ name: 'local-ats-helper', full_name: 'big/local-ats-helper', stargazers_count: 500 }),
+        makeGitHubItem({ name: 'localATS', full_name: '0xnbk/localATS', owner_login: '0xnbk', stargazers_count: 9 }),
+      ],
+    });
+
+    const res = await client.search('local ATS');
+
+    expect(res.results?.[0].fullName).toBe('0xnbk/localATS');
+  });
+
+  it('returns no results rather than unrelated suggestions for a missing exact repository', async () => {
+    mockFetch(404, {});
+
+    const res = await client.search('missing-owner/missing-repo');
+
+    expect(res).toEqual({ ok: true, results: [] });
+  });
+
   it('returns an empty array when the API returns no items', async () => {
     mockFetch(200, { items: [] });
 

@@ -4,35 +4,73 @@
   padding: 0;
 }
 
+/*
+ * Design tokens. The app is greyscale: hierarchy comes from contrast, weight
+ * and size, not hue. --danger is the single exception, for errors and
+ * destructive actions only.
+ *
+ * Type scale: never go below --fs-xs (12px).
+ */
 :root {
   --bg: #111213;
   --surface: #1a1b1e;
-  --surface-2: #222427;
+  --surface-2: #232528;
+  --surface-3: #2c2f33;
   --border: rgba(255, 255, 255, 0.10);
-  --text: #e8e9ea;
-  --text-muted: rgba(255, 255, 255, 0.52);
-  --accent: #e8e9ea;
-  --accent-rgb: 232, 233, 234;
-  --accent-dim: rgba(232, 233, 234, 0.08);
-  --green: #22c55e;
-  --red: #ef4444;
-  --yellow: #f59e0b;
+  --border-strong: rgba(255, 255, 255, 0.22);
+  --text: #ececed;
+  --text-muted: rgba(255, 255, 255, 0.60);
+  --text-faint: rgba(255, 255, 255, 0.50);
+  --accent: #ececed;
+  --accent-contrast: #111213;
+  --accent-rgb: 236, 236, 237;
+  --accent-dim: rgba(236, 236, 237, 0.08);
+  --danger: #f2a4a4;
+  --danger-dim: rgba(242, 164, 164, 0.10);
+  --focus: rgba(255, 255, 255, 0.85);
+  --overlay: rgba(0, 0, 0, 0.6);
+
+  /* Legacy names still used by Classic mode */
+  --green: #d4d4d4;
+  --red: var(--danger);
+  --yellow: #bdbdbd;
+
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 28px;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+
   --font-mono: 'SF Mono', 'Fira Code', 'Cascadia Code', Menlo, Consolas, monospace;
 }
 
 [data-theme="light"] {
-  --bg: #f5f5f5;
+  --bg: #f4f4f5;
   --surface: #ffffff;
-  --surface-2: #f0f0f1;
-  --border: rgba(0, 0, 0, 0.11);
+  --surface-2: #eeeeef;
+  --surface-3: #e4e4e6;
+  --border: rgba(0, 0, 0, 0.10);
+  --border-strong: rgba(0, 0, 0, 0.22);
   --text: #111213;
-  --text-muted: rgba(0, 0, 0, 0.55);
+  --text-muted: rgba(0, 0, 0, 0.62);
+  --text-faint: rgba(0, 0, 0, 0.56);
   --accent: #111213;
+  --accent-contrast: #ffffff;
   --accent-rgb: 17, 18, 19;
-  --accent-dim: rgba(17, 18, 19, 0.07);
-  --green: #16a34a;
-  --red: #dc2626;
-  --yellow: #d97706;
+  --accent-dim: rgba(17, 18, 19, 0.06);
+  --danger: #b42318;
+  --danger-dim: rgba(180, 35, 24, 0.08);
+  --focus: rgba(0, 0, 0, 0.85);
+  --overlay: rgba(0, 0, 0, 0.35);
+
+  --green: #3f3f46;
+  --red: var(--danger);
+  --yellow: #52525b;
 }
 
 html, body, #root {
@@ -40,7 +78,7 @@ html, body, #root {
   background: var(--bg);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
-  font-size: 14px;
+  font-size: var(--fs-md);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
@@ -48,14 +86,30 @@ html, body, #root {
 button {
   cursor: pointer;
   font-family: inherit;
+  color: inherit;
 }
 
 button:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
-/* Animations for SimpleMode */
+input, textarea, select {
+  font-family: inherit;
+  color: inherit;
+}
+
+/* One visible focus ring for every keyboard-focusable element. */
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* Animations */
 @keyframes bounce {
   0%, 80%, 100% { transform: scale(0.7); opacity: 0.5; }
   40% { transform: scale(1); opacity: 1; }
@@ -66,18 +120,28 @@ button:disabled {
   to { transform: rotate(360deg); }
 }
 
-/* Simple mode search input focus */
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* Classic mode leftovers */
 .simple-search:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(232,233,234,0.08);
+  border-color: var(--border-strong);
 }
 
-/* Provider button hover */
-.provider-btn:hover {
-  border-color: var(--text-muted);
-}
-
-/* Tool card hover */
+.provider-btn:hover,
 .tool-card:hover {
   border-color: var(--text-muted);
 }
+
+/* Native checkboxes and radios follow the greyscale palette. */
+input[type="checkbox"], input[type="radio"], progress { accent-color: var(--text); }
