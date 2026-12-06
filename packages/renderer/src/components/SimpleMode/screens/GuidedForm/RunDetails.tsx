@@ -54,6 +54,7 @@ export function RunDetails({ workflow, values, dockerImage, dockerfilePath, proj
           <pre className="ui-mono gf-details__cmd">{preview.command}</pre>
           {(preview.reads?.length ?? 0) > 0 && <div className="gf-details__line">{t('jobs.runDetails.reads', { paths: preview.reads!.join(', ') })}</div>}
           {(preview.writes?.length ?? 0) > 0 && <div className="gf-details__line">{t('jobs.runDetails.writes', { paths: preview.writes!.join(', ') })}</div>}
+          {preview.network && <div className="gf-details__line">{t('jobs.runDetails.network')}</div>}
           {preview.needsConfirm && <div className="gf-details__line">{t('jobs.runDetails.needsConfirm')}</div>}
         </div>
       )}

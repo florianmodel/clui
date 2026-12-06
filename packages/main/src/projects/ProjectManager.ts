@@ -25,7 +25,7 @@ import type { KnownToolEntry } from '../native/KnownToolRegistry.js';
 import { getProjectsDir } from '../paths.js';
 import { ExecutorRouter } from '../executor/ExecutorRouter.js';
 import { chooseInstallMode } from './install-mode.js';
-import { findManagedPythonTool, findManagedTool, managedToolStore, pythonToolInstaller, type ManagedToolStore, type PythonToolInstaller } from '../tools/index.js';
+import { findManagedNodeTool, findManagedPythonTool, findManagedTool, managedToolStore, nodeToolInstaller, pythonToolInstaller, type ManagedToolStore, type NodeToolInstaller, type PythonToolInstaller } from '../tools/index.js';
 import { InstallStateStore } from './InstallStateStore.js';
 import { WorkflowVerifier } from './WorkflowVerifier.js';
 import { SchemaValidator } from '../analyzer/SchemaValidator.js';
@@ -82,6 +82,7 @@ export class ProjectManager {
   private nativeInstall: NativeInstallManager;
   private managedTools: ManagedToolStore;
   private pythonTools: PythonToolInstaller;
+  private nodeTools: NodeToolInstaller;
   private installState = new InstallStateStore();
   private verifier = new WorkflowVerifier();
   private executorRouter: ExecutorRouter;
@@ -100,6 +101,7 @@ export class ProjectManager {
     this.nativeInstall = new NativeInstallManager();
     this.managedTools = managedToolStore();
     this.pythonTools = pythonToolInstaller();
+    this.nodeTools = nodeToolInstaller();
     this.executorRouter = new ExecutorRouter(docker);
     this.confirmWebAppScripts = options?.confirmWebAppScripts;
   }
@@ -644,6 +646,7 @@ export class ProjectManager {
   cancelInstallation(projectId: string): boolean {
     if (this.webApps.cancelInstall(projectId)) return true;
     if (this.pythonTools.cancel(projectId)) return true;
+    if (this.nodeTools.cancel(projectId)) return true;
     if (this.managedTools.cancel(projectId)) return true;
     return this.nativeInstall.cancel(projectId);
   }
@@ -761,7 +764,8 @@ export class ProjectManager {
 
   /**
    * How CLUI can install this tool by itself on this machine: a pinned binary
-   * download, or a Python package through the bundled uv. Null when neither applies.
+   * download, a Python package through the bundled uv, or an npm package
+   * through the bundled Node.js. Null when none applies.
    */
   private managedInstallFor(projectKey: string): ((key: string, onLog: (message: string) => void) => Promise<string>) | null {
     const binary = findManagedTool(projectKey);
@@ -771,6 +775,10 @@ export class ProjectManager {
     const python = findManagedPythonTool(projectKey);
     if (python && this.pythonTools.canInstall()) {
       return (key, onLog) => this.pythonTools.install(python, key, onLog);
+    }
+    const node = findManagedNodeTool(projectKey);
+    if (node && this.nodeTools.canInstall()) {
+      return (key, onLog) => this.nodeTools.install(node, key, onLog);
     }
     return null;
   }

@@ -176,6 +176,88 @@ export function findManagedPythonTool(projectKey: string): ManagedPythonTool | n
   return MANAGED_PYTHON_TOOLS.find((tool) => tool.projectKey === key) ?? null;
 }
 
+/** A runtime archive CLUI unpacks partly (see NodeToolInstaller). */
+export interface ManagedRuntimeAsset extends ManagedToolAsset {
+  format: 'tar.gz';
+  /** The archive's single top-level folder. */
+  root: string;
+}
+
+export interface ManagedRuntime {
+  name: string;
+  version: string;
+  license: string;
+  assets: Partial<Record<ToolTarget, ManagedRuntimeAsset>>;
+}
+
+/**
+ * Node.js — the runtime CLUI uses to install and run Node-based tools without
+ * a system Node or npm. Official builds from nodejs.org; size and SHA-256 are
+ * taken from the release's SHASUMS256.txt (its signature checked against the
+ * nodejs/release-keys keyring when the pins were set). Only `bin/node` and
+ * npm (`lib/node_modules/npm/`) are taken out of the archive.
+ */
+export const NODE_RUNTIME: ManagedRuntime = {
+  name: 'node',
+  version: '26.14.0',
+  license: 'MIT',
+  assets: {
+    'darwin-arm64': {
+      url: 'https://nodejs.org/dist/v26.14.0/node-v26.14.0-darwin-arm64.tar.gz',
+      size: 58318372,
+      sha256: '1c65aaa7d4f1a86e3448f09c536ea45f6e23e2ef472390eee080e9a8deb9a1fe',
+      format: 'tar.gz',
+      root: 'node-v26.14.0-darwin-arm64',
+    },
+    'darwin-x64': {
+      url: 'https://nodejs.org/dist/v26.14.0/node-v26.14.0-darwin-x64.tar.gz',
+      size: 59814130,
+      sha256: 'beb83702da2b17cef03a9b714ece776ccdc4cc424c21d6403e4f5d12d9a74ce8',
+      format: 'tar.gz',
+      root: 'node-v26.14.0-darwin-x64',
+    },
+    'linux-x64': {
+      url: 'https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-x64.tar.gz',
+      size: 63855950,
+      sha256: 'a7fa9204c3f21869de0e3e6658ad8fbd119ade99de373d5791c3b72a7f34341c',
+      format: 'tar.gz',
+      root: 'node-v26.14.0-linux-x64',
+    },
+  },
+};
+
+/** An npm package CLUI installs with its own Node runtime, at an exact version. */
+export interface ManagedNodeTool {
+  /** Same key as KnownToolRegistry (`owner--repo`, lowercase). */
+  projectKey: string;
+  /** npm package name (may be scoped: `@scope/name`). */
+  package: string;
+  /** Exact npm version. Dependencies are resolved by npm at install time and are not individually pinned. */
+  version: string;
+  /** Command the package provides (its `bin` entry). */
+  binary: string;
+  license: string;
+}
+
+/**
+ * Node tools are picked for local file jobs: pure JavaScript (no native
+ * addons, so `--ignore-scripts` loses nothing) and no network at run time.
+ */
+export const MANAGED_NODE_TOOLS: readonly ManagedNodeTool[] = [
+  {
+    projectKey: 'svg--svgo',
+    package: 'svgo',
+    version: '4.1.0',
+    binary: 'svgo',
+    license: 'MIT',
+  },
+];
+
+export function findManagedNodeTool(projectKey: string): ManagedNodeTool | null {
+  const key = projectKey.toLowerCase();
+  return MANAGED_NODE_TOOLS.find((tool) => tool.projectKey === key) ?? null;
+}
+
 /** The download target for this machine, or null when managed tools are not offered here. */
 export function currentToolTarget(platform: string = process.platform, arch: string = process.arch): ToolTarget | null {
   if (platform === 'darwin' && arch === 'arm64') return 'darwin-arm64';

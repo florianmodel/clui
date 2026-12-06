@@ -317,6 +317,26 @@ export function resolveExecution(workflow: Workflow, inputs: Record<string, unkn
   };
 }
 
+const WEB_ADDRESS = /^https?:\/\//i;
+
+/**
+ * Whether a job may use the internet when it runs. `execute.network` decides
+ * when it is set. Jobs saved before that field existed have no answer, so a
+ * job that asks the person for a web address (a text field whose example or
+ * default is an http(s) link, or whose check pattern expects one) counts as
+ * needing it. An explicit `network: false` always wins.
+ */
+export function workflowNeedsNetwork(workflow: Pick<Workflow, 'execute' | 'steps'>): boolean {
+  const declared = workflow.execute?.network;
+  if (typeof declared === 'boolean') return declared;
+  return (workflow.steps ?? []).some((step) => {
+    if (step.type !== 'text_input' && step.type !== 'textarea') return false;
+    const examples = [step.placeholder, typeof step.default === 'string' ? step.default : undefined];
+    return examples.some((value) => typeof value === 'string' && WEB_ADDRESS.test(value.trim()))
+      || /https?/i.test(step.validation?.pattern ?? '');
+  });
+}
+
 export function buildCommand(workflow: Workflow, inputs: Record<string, unknown>): string {
   return resolveExecution(workflow, inputs).preview;
 }

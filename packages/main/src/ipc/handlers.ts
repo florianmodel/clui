@@ -90,6 +90,7 @@ import {
   type AppNotifyRequest,
   type InstallProgressEvent,
   type Workflow,
+  workflowNeedsNetwork,
 } from '@gui-bridge/shared';
 
 import { DockerManager } from '../docker/index.js';
@@ -107,7 +108,7 @@ import type { AppConfig, NativeCapabilities, RunRecord } from '@gui-bridge/share
 import { SchemaCache } from '../analyzer/SchemaCache.js';
 import { configManager } from '../config/ConfigManager.js';
 import { NativeInstallManager } from '../native/index.js';
-import { getScriptsDir, getProjectsDir } from '../paths.js';
+import { getScriptsDir, getProjectsDir, getToolsDir } from '../paths.js';
 import { repairWorkflow } from '../analyzer/WorkflowRepair.js';
 import { buildAddWorkflowPrompt } from '../analyzer/prompts/add-workflow.js';
 import { buildRepoRecommendationPrompt } from '../analyzer/prompts/recommend-repos.js';
@@ -126,8 +127,8 @@ import {
   RecentFoldersStore,
 } from '../finder/index.js';
 import { errorLogger } from '../ErrorLogger.js';
-import { managedToolStore, pythonToolInstaller } from '../tools/index.js';
-import { setManagedBinDirProvider } from '../runtime/SystemPath.js';
+import { managedToolStore, nodeToolInstaller, pythonToolInstaller } from '../tools/index.js';
+import { setManagedBinDirProvider, setManagedToolRootProvider } from '../runtime/SystemPath.js';
 import { hasLLMKey, maskConfigSecrets, sanitizeConfigUpdate } from '../config/llm-config.js';
 import { showConsentSheet } from './ConsentSheet.js';
 import { assertMainFrameSender, confirmExecutionConsent, isSafeToOpen, rejectLegacyLowLevelExecution, rejectUnmanagedFileCopy, summarizeRunPaths } from './security.js';
@@ -262,7 +263,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
 
   const scriptsDir = getScriptsDir();
   // Tools CLUI downloaded itself are searched before any system location.
-  setManagedBinDirProvider(() => [...managedToolStore().binDirs(), ...pythonToolInstaller().binDirs()]);
+  setManagedBinDirProvider(() => [...managedToolStore().binDirs(), ...pythonToolInstaller().binDirs(), ...nodeToolInstaller().binDirs()]);
+  setManagedToolRootProvider(() => [getToolsDir()]);
   const projectManager = new ProjectManager(docker, scriptsDir, {
     confirmWebAppScripts: async ({ repo, scripts }) => {
       const win = getWindow();
@@ -324,6 +326,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     nativeInstall: new NativeInstallManager(),
     managedTools: managedToolStore(),
     pythonTools: pythonToolInstaller(),
+    nodeTools: nodeToolInstaller(),
   });
   let activeFolderRunner: FolderActionRunner | null = null;
   let activeFolderRunId: string | null = null;
@@ -469,6 +472,23 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     },
   );
 
+  /**
+   * Whether this run may use the internet: only when the saved copy of the job
+   * allows it (see workflowNeedsNetwork) and the run's command is exactly the
+   * saved one. A command the renderer changed, even under a saved job's id,
+   * runs offline until it is saved through the checked fix path.
+   */
+  const savedJobNeedsNetwork = (projectId: string | undefined, workflow: Workflow): boolean => {
+    if (!projectId) return false;
+    try {
+      const stored = projectManager.getSchema(projectId)?.workflows.find((w) => w.id === workflow.id);
+      if (!stored || JSON.stringify(stored.execute) !== JSON.stringify(workflow.execute)) return false;
+      return workflowNeedsNetwork(stored);
+    } catch {
+      return false;
+    }
+  };
+
   // ── exec:schema-run ────────────────────────────────────────────────────
   // High-level execution: receives workflow + inputs, builds command,
   // routes to the right executor (Docker or Native), streams logs.
@@ -494,6 +514,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
           writes,
           summary: summarizeRunPaths(reads, writes) ?? undefined,
           needsConfirm: schemaValidator.findDangerousWorkflowIds({ workflows: [req.workflow] }).includes(req.workflow.id),
+          network: savedJobNeedsNetwork(req.projectId, req.workflow),
         };
       } catch (err: unknown) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -620,6 +641,9 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
           if (stored) workflowChangedFromStored = JSON.stringify(stored.execute) !== JSON.stringify(req.workflow.execute);
         } catch { /* stored schema unavailable: skip the comparison */ }
       }
+      // Internet access comes from the saved job only. The renderer's copy of
+      // the workflow can never switch it on.
+      const allowNetwork = savedJobNeedsNetwork(req.projectId, req.workflow);
       // The person's click on the job's own button (with the exact command and
       // paths one click away under its Details, see EXEC_PREVIEW) is the
       // consent for an ordinary run. Only workflows that match the powerful-
@@ -686,7 +710,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
 
           const result = await executor.run(
             resolvedExecution,
-            { inputBindings: resolvedExecution.inputBindings, outputDir: req.outputDir },
+            { inputBindings: resolvedExecution.inputBindings, outputDir: req.outputDir, allowNetwork },
             sendLog,
           );
 

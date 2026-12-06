@@ -3,7 +3,7 @@ import { promisify } from 'util';
 import type { ProjectMeta } from '@gui-bridge/shared';
 import { KnownToolRegistry, type NativeInstallManager } from '../native/index.js';
 import { executableSearchPath, resolveExecutable } from '../runtime/SystemPath.js';
-import { findManagedPythonTool, findManagedTool, type ManagedToolStore, type PythonToolInstaller } from '../tools/index.js';
+import { findManagedNodeTool, findManagedPythonTool, findManagedTool, type ManagedToolStore, type NodeToolInstaller, type PythonToolInstaller } from '../tools/index.js';
 import { ToolDoctor, type ProbeResult } from './ToolDoctor.js';
 
 const execFileAsync = promisify(execFile);
@@ -52,6 +52,7 @@ export interface ToolDoctorRuntimeDeps {
   nativeInstall: NativeInstallManager;
   managedTools: ManagedToolStore;
   pythonTools: PythonToolInstaller;
+  nodeTools: NodeToolInstaller;
 }
 
 /**
@@ -85,6 +86,11 @@ export function createToolDoctor(deps: ToolDoctorRuntimeDeps): ToolDoctor<Projec
       const python = findManagedPythonTool(entry.projectKey);
       if (python && deps.pythonTools.canInstall()) {
         await deps.pythonTools.install(python, key, onLog, { force: true });
+        return;
+      }
+      const node = findManagedNodeTool(entry.projectKey);
+      if (node && deps.nodeTools.canInstall()) {
+        await deps.nodeTools.install(node, key, onLog, { force: true });
         return;
       }
       const result = await deps.nativeInstall.install(entry, (_stream, line) => onLog(line), key, undefined, { reinstall: true });

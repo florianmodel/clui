@@ -179,6 +179,10 @@ export class SchemaValidator {
       throw new Error(`Workflow "${workflowId}" has execute.args without execute.executable`);
     }
 
+    if (execute.network !== undefined && typeof execute.network !== 'boolean') {
+      throw new Error(`Workflow "${workflowId}" has a non-boolean execute.network`);
+    }
+
     const normalized: ExecutionConfig = {
       ...execute,
       executable: execute.executable?.trim(),

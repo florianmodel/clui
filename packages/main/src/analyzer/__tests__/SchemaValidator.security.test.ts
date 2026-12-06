@@ -92,3 +92,19 @@ describe('number scale hints', () => {
     expect(sanitizeNumberScale({ ...base, scale: { percent: 'true' } })).toEqual({});
   });
 });
+
+describe('SchemaValidator network flag', () => {
+  it('accepts a boolean execute.network and rejects anything else', () => {
+    const validator = new SchemaValidator();
+    for (const network of [true, false]) {
+      expect(() => validator.validate(schemaWithWorkflow({
+        id: 'fetch', execute: { executable: 'tool', args: ['{output_name}'], outputDir: '/output', network },
+      }))).not.toThrow();
+    }
+    for (const network of ['true', 1, {}, null]) {
+      expect(() => validator.validate(schemaWithWorkflow({
+        id: 'fetch', execute: { executable: 'tool', args: ['{output_name}'], outputDir: '/output', network } as never,
+      }))).toThrow(/non-boolean execute.network/);
+    }
+  });
+});

@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { UISchema, CapabilityDump } from '@gui-bridge/shared';
 import { getProjectsDir } from '../paths.js';
+import { pinNetworkToStored } from '../projects/FixedJob.js';
 
 export class SchemaCache {
   private baseDir: string;
@@ -64,6 +65,8 @@ export class SchemaCache {
    * Find a cached schema whose dockerImage matches and overwrite it.
    * Returns true if a match was found and saved; false if no cached entry exists
    * (e.g. for bundled example schemas that live in the repo, not in the cache).
+   * The schema comes from the renderer: each job keeps the stored copy's
+   * internet setting (see pinNetworkToStored).
    */
   saveByDockerImage(schema: UISchema): boolean {
     if (!fs.existsSync(this.baseDir)) return false;
@@ -81,7 +84,7 @@ export class SchemaCache {
       try {
         const existing = JSON.parse(fs.readFileSync(schemaPath, 'utf8')) as UISchema;
         if (existing.dockerImage === schema.dockerImage) {
-          fs.writeFileSync(schemaPath, JSON.stringify(schema, null, 2), 'utf8');
+          fs.writeFileSync(schemaPath, JSON.stringify(pinNetworkToStored(schema, existing), null, 2), 'utf8');
           return true;
         }
       } catch {

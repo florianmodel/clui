@@ -114,6 +114,7 @@ I'll give you a CapabilityDump — a structured analysis of a CLI tool including
   RIGHT (step-based output): -o /output/{output_step_id}
   RIGHT (tool with output dir support): -o /output/ (only valid when the CLI tool itself creates filenames)
   RIGHT (yt-dlp style): -o /output/%(title)s.%(ext)s
+- Jobs run sealed: no internet, and only the chosen files are readable. If a job genuinely needs the internet (it downloads from or uploads to the web), set "network": true in its execute block. Leave it out (or false) for every job that only works on local files.
 - The projectId should be the tool's common name in kebab-case (e.g. "yt-dlp", "black").
 - The dockerImage field must be exactly: "${dockerImage}"
 - The version field must be: "1.0.0"
@@ -159,7 +160,8 @@ ${JSON.stringify(trimmedDump, null, 2)}
         "executable": "tool",
         "args": ["--flag", "{step_id}", "/input/file_step/{file_step}", "-o", "/output/result"],
         "outputDir": "/output",
-        "successMessage": "Done."
+        "successMessage": "Done.",
+        "network": false
       }
     }
   ]

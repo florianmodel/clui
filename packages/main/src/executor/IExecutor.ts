@@ -9,11 +9,19 @@ export interface ExecuteOptions {
   env?: Record<string, string>;
   timeoutMs?: number;
   /**
-   * Run with no network and no file writes outside these folders (plus the
-   * run's own temp folders and the OS temp dir). Native/macOS only; elsewhere
-   * the run proceeds normally and the result says `sandboxed: false`.
+   * Native runs on macOS are always sealed (see executor/sandbox-profile.ts):
+   * no network, file contents readable only from the run's own folders, the
+   * chosen inputs, tool folders and system folders, and writes only into the
+   * run's private folders. These are extra folders the run may write to.
+   * Where the sandbox is unavailable the run proceeds as before and the
+   * result says `sandboxed: false`.
    */
   sandbox?: { writableDirs: string[] };
+  /**
+   * Let a sealed run use the network. Only for jobs whose saved definition
+   * says they need it (`execute.network`); never from the renderer's request.
+   */
+  allowNetwork?: boolean;
 }
 
 export interface CaptureResult {
