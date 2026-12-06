@@ -9,7 +9,7 @@ Removed Transcribe, Windows export and GitHub source builds to keep CLUI focused
 - CLUI speaks the computer's language by default: English, German, French, Spanish, Portuguese, Italian, Turkish, Russian, Arabic (right to left), Simplified Chinese, Japanese and Korean. Settings → Language changes it.
 - The voice assistant greets and talks in the same language, and switches only when the person clearly speaks another one.
 - New black-and-white icon: the command-line prompt whose cursor has become a person.
-- Development runs no longer show "Electron" (About box, microphone prompt).
+- Development runs no longer show "Electron": the local Electron bundle gets its own id (`com.clui.app.dev`), so the Dock no longer names it after other Electron apps; About box and microphone prompt say CLUI. The microphone is asked for once more under the new id.
 
 ### Voice assistant, after first use
 

@@ -27,10 +27,26 @@ const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 const micText = pkg.build?.mac?.extendInfo?.NSMicrophoneUsageDescription;
 
 let changed = false;
-const want = { CFBundleName: NAME, CFBundleDisplayName: NAME, ...(micText ? { NSMicrophoneUsageDescription: micText } : {}) };
+// Its own bundle id: every Electron app in development is "com.github.Electron",
+// and the Dock and other system lists name that id after whichever copy they
+// saw first ("Electron"). The packaged app uses build.appId itself.
+const devId = `${pkg.build?.appId ?? 'com.clui.app'}.dev`;
+const want = { CFBundleName: NAME, CFBundleDisplayName: NAME, CFBundleIdentifier: devId, ...(micText ? { NSMicrophoneUsageDescription: micText } : {}) };
 for (const [key, value] of Object.entries(want)) {
   if (read(key) !== value) {
     execFileSync('/usr/bin/plutil', ['-replace', key, '-string', value, plist]);
+    changed = true;
+  }
+}
+
+// Helpers follow the main id, as in packaged builds.
+for (const helper of fs.existsSync(path.join(app, 'Contents', 'Frameworks')) ? fs.readdirSync(path.join(app, 'Contents', 'Frameworks')) : []) {
+  const helperPlist = path.join(app, 'Contents', 'Frameworks', helper, 'Contents', 'Info.plist');
+  if (!helper.endsWith('.app') || !fs.existsSync(helperPlist)) continue;
+  let id = '';
+  try { id = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', helperPlist], { encoding: 'utf8' }).trim(); } catch { /* unreadable */ }
+  if (id && !id.startsWith(`${devId}.`)) {
+    execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', id.replace(/^com\.github\.Electron/, devId), helperPlist]);
     changed = true;
   }
 }
