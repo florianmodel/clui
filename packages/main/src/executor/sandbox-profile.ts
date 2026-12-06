@@ -1,8 +1,10 @@
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 
 export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+
+/** Programs that drive other apps (Apple Events, Shortcuts, LaunchServices). */
+const SCRIPTING_TOOLS = ['/usr/bin/osascript', '/usr/bin/open', '/usr/bin/automator', '/usr/bin/shortcuts'];
 
 /** True when macOS's sandbox-exec is available to wrap a command. */
 export function sandboxAvailable(): boolean {
@@ -35,7 +37,10 @@ function resolveReal(dir: string): string {
 /**
  * Seatbelt profile: everything allowed except network and file writes; writes
  * are allowed only below the given folders (plus a few harmless device files).
- * Later rules win, so the allow-writes rule must come after the deny.
+ * A sandboxed command must not get another app to act for it outside the
+ * sandbox: LaunchServices (`open`) is denied, and so is starting the scripting
+ * tools that send Apple Events (`appleevent-send` alone does not stop them on
+ * current macOS). Later rules win, so the allow-writes rule must come after the deny.
  */
 export function buildSandboxProfile(writableDirs: string[]): string {
   const unique = [...new Set(writableDirs.filter(Boolean).map(resolveReal))];
@@ -44,13 +49,11 @@ export function buildSandboxProfile(writableDirs: string[]): string {
     '(version 1)',
     '(allow default)',
     '(deny network*)',
+    '(deny appleevent-send)',
+    '(deny lsopen)',
+    `(deny process-exec ${SCRIPTING_TOOLS.map((tool) => `(literal "${tool}")`).join(' ')})`,
     '(deny file-write*)',
     '(allow file-write* (literal "/dev/null") (literal "/dev/dtracehelper") (literal "/dev/tty") (regex #"^/dev/fd/"))',
     unique.length > 0 ? `(allow file-write* ${subpaths})` : '',
   ].filter(Boolean).join('\n');
-}
-
-/** The folders a sandboxed run may always write to besides the caller's own. */
-export function osTempDir(): string {
-  return os.tmpdir();
 }

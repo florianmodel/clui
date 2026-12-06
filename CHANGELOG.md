@@ -4,6 +4,15 @@
 
 Removed Transcribe, Windows export and GitHub source builds to keep CLUI focused on local file jobs.
 
+### Review fixes before merging
+
+- The setup test sandbox can no longer get other apps to act for it: `open` and the Apple Events scripting tools are blocked, and sandboxed runs may no longer write anywhere in the shared temp folder.
+- A tool that is only slow to start is no longer reinstalled before a run.
+- Embedded web apps cannot be redirected to a site outside this machine.
+- Opening a file from CLUI refuses apps, scripts and other executables; saving a setup from the window now applies the same powerful-command check as other saves; two quick clicks can no longer start two runs.
+- A damaged local key file is kept aside instead of being overwritten.
+- Added CI: build (with type-checks) and both test suites on macOS for every pull request.
+
 ### No more repeated password prompts
 
 - On Mac builds that are not signed with an Apple Developer ID (development runs and today's packaged builds), macOS asked for the login password on every launch, because it cannot remember Keychain access for such apps. API keys are now encrypted with a key file in CLUI's own data folder on those builds, so there is no prompt. The existing keys are moved over the first time the app starts, which asks for the password one last time.

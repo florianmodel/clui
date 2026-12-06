@@ -1,5 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { ToolDoctor, type ProbeResult } from './ToolDoctor.js';
+import { probeInstalledTool } from './ToolDoctorRuntime.js';
 
 type Meta = { id: string };
 const meta: Meta = { id: 'p1' };
@@ -85,5 +89,29 @@ describe('ToolDoctor', () => {
     release();
     expect((await a).ok && (await b).ok).toBe(true);
     expect(reinstall).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('probeInstalledTool', () => {
+  // Tools are looked up by name on the search path, as in the app.
+  const script = (body: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clui-probe-'));
+    const name = `clui-probe-tool-${path.basename(dir)}`;
+    fs.writeFileSync(path.join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    vi.stubEnv('PATH', `${dir}${path.delimiter}${process.env.PATH ?? ''}`);
+    return name;
+  };
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it.skipIf(process.platform === 'win32')('treats a tool that is only slow to start as healthy', async () => {
+    expect(await probeInstalledTool(script('sleep 5'), [], 200)).toEqual({ status: 'healthy' });
+  });
+
+  it.skipIf(process.platform === 'win32')('treats a crash as broken', async () => {
+    expect((await probeInstalledTool(script('kill -SEGV $$'), [], 5000)).status).toBe('broken');
+  });
+
+  it.skipIf(process.platform === 'win32')('treats a loader failure as broken', async () => {
+    expect((await probeInstalledTool(script('echo "dyld: Library not loaded: libx.dylib" >&2; exit 1'), [], 5000)).status).toBe('broken');
   });
 });

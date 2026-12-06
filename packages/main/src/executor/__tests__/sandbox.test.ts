@@ -31,6 +31,13 @@ describe('sandbox profile', () => {
     expect(profile.match(/\(subpath/g)).toHaveLength(2);
   });
 
+  it('keeps sandboxed commands from driving other apps', () => {
+    const profile = buildSandboxProfile(['/tmp/a']);
+    expect(profile).toContain('(deny appleevent-send)');
+    expect(profile).toContain('(deny lsopen)');
+    expect(profile).toMatch(/\(deny process-exec[^\n]*"\/usr\/bin\/osascript"[^\n]*"\/usr\/bin\/open"/);
+  });
+
   it('allows no folder writes when none are given', () => {
     expect(buildSandboxProfile([])).not.toContain('(subpath');
   });
@@ -52,6 +59,19 @@ describe.skipIf(process.platform !== 'darwin' || !sandboxAvailable())('sandboxed
     expect(r.sandboxed).toBe(true);
     expect(r.exitCode).not.toBe(0);
     expect(fs.existsSync(probe)).toBe(false);
+  });
+
+  it('blocks writes to the shared temp folder', async () => {
+    const probe = path.join(os.tmpdir(), `clui-sandbox-probe-${process.pid}`);
+    fs.rmSync(probe, { force: true });
+    const { r } = await run(`echo x > '${probe}'`);
+    expect(r.exitCode).not.toBe(0);
+    expect(fs.existsSync(probe)).toBe(false);
+  });
+
+  it('cannot start the Apple Events scripting tool', async () => {
+    const { r } = await run('/usr/bin/osascript -e 1');
+    expect(r.exitCode).not.toBe(0);
   });
 
   it('allows writing into the output folder', async () => {

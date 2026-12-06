@@ -110,6 +110,11 @@ export class SecretVault {
       // Not there yet.
     }
     if (!createIfMissing) throw new Error('Local secret key is missing.');
+    // A key file of the wrong size is damaged. Keep it aside rather than
+    // overwriting it, so it can still be recovered by hand.
+    if (fs.existsSync(this.options.keyPath)) {
+      try { fs.renameSync(this.options.keyPath, `${this.options.keyPath}.damaged-${Date.now()}`); } catch { /* replaced below */ }
+    }
     const key = randomBytes(32);
     fs.mkdirSync(path.dirname(this.options.keyPath), { recursive: true });
     const partial = `${this.options.keyPath}.${process.pid}.tmp`;

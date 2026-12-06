@@ -85,6 +85,18 @@ describe('SecretVault on an unsigned build (local key)', () => {
   });
 });
 
+describe('SecretVault with a damaged key file', () => {
+  it('keeps the damaged key aside instead of overwriting it', () => {
+    fs.writeFileSync(keyPath, Buffer.alloc(7, 1));
+    const vault = new SecretVault({ keyPath, keychain: fakeKeychain().keychain, useKeychain: false });
+    const sealed = vault.seal(SECRET);
+    expect(vault.open(sealed).value).toBe(SECRET);
+    const kept = fs.readdirSync(dir).filter((name) => name.startsWith('secret.key.damaged-'));
+    expect(kept).toHaveLength(1);
+    expect(fs.readFileSync(path.join(dir, kept[0]))).toEqual(Buffer.alloc(7, 1));
+  });
+});
+
 describe('SecretVault on a signed build (Keychain)', () => {
   it('uses the Keychain and migrates local values back into it', () => {
     const local = new SecretVault({ keyPath, keychain: fakeKeychain().keychain, useKeychain: false }).seal(SECRET);

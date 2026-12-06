@@ -130,7 +130,7 @@ import { managedToolStore, pythonToolInstaller } from '../tools/index.js';
 import { setManagedBinDirProvider } from '../runtime/SystemPath.js';
 import { hasLLMKey, maskConfigSecrets, sanitizeConfigUpdate } from '../config/llm-config.js';
 import { showConsentSheet } from './ConsentSheet.js';
-import { assertMainFrameSender, confirmExecutionConsent, rejectLegacyLowLevelExecution, rejectUnmanagedFileCopy, summarizeRunPaths } from './security.js';
+import { assertMainFrameSender, confirmExecutionConsent, isSafeToOpen, rejectLegacyLowLevelExecution, rejectUnmanagedFileCopy, summarizeRunPaths } from './security.js';
 
 /** Instantiate the correct LLM client based on config. Returns MockLLMClient if no key. */
 function makeLLMClient(config: AppConfig): ILLMClient {
@@ -443,11 +443,13 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   });
 
   // ── file:showInFinder ──────────────────────────────────────────────────
-  ipcMain.handle(IPCChannel.FILE_SHOW_IN_FINDER, async (_event, filePath: string) => {
+  ipcMain.handle(IPCChannel.FILE_SHOW_IN_FINDER, async (event, filePath: string) => {
+    assertMainFrameSender(event, getWindow());
+    if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) return;
     if (fs.existsSync(filePath)) {
       shell.showItemInFolder(filePath);
-    } else {
-      shell.openPath(path.dirname(filePath));
+    } else if (isSafeToOpen(path.dirname(filePath))) {
+      await shell.openPath(path.dirname(filePath));
     }
   });
 
@@ -512,23 +514,35 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
         };
       }
       const runId = randomUUID();
+      // Claim the run slot before the first await, so a second request that
+      // arrives while this one is preparing is turned away.
+      preparingRun = true;
+      try {
+        return await startSchemaRun(event, req, runId, win, startedAt);
+      } finally {
+        preparingRun = false;
+      }
+    },
+  );
 
+  const startSchemaRun = async (
+    event: Electron.IpcMainInvokeEvent,
+    req: ExecSchemaRunRequest,
+    runId: string,
+    win: BrowserWindow | null,
+    startedAt: number,
+  ): Promise<ExecRunResponse> => {
       // Self-healing: if the tool stopped working (for example a shared library
       // changed under it), put it back with the recipe that installed it, before
       // anything else. The repair never uses a command from the renderer.
       if (req.projectId) {
         const doctorMeta = projectManager.getMeta(req.projectId);
         if (doctorMeta) {
-          preparingRun = true;
-          try {
-            const toolName = projectManager.getSchema(doctorMeta.projectId)?.projectName || doctorMeta.repo;
-            const health = await toolDoctor.ensureHealthy(doctorMeta, toolName, (notice) => {
-              win?.webContents.send(IPCChannel.TOOL_REPAIR_PROGRESS, { projectId: doctorMeta.projectId, ...notice });
-            });
-            if (!health.ok) return { ok: false, error: health.error };
-          } finally {
-            preparingRun = false;
-          }
+          const toolName = projectManager.getSchema(doctorMeta.projectId)?.projectName || doctorMeta.repo;
+          const health = await toolDoctor.ensureHealthy(doctorMeta, toolName, (notice) => {
+            win?.webContents.send(IPCChannel.TOOL_REPAIR_PROGRESS, { projectId: doctorMeta.projectId, ...notice });
+          });
+          if (!health.ok) return { ok: false, error: health.error };
         }
       }
 
@@ -744,8 +758,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
       })();
 
       return { ok: true, runId };
-    },
-  );
+  };
 
   // ── analyzer:run ───────────────────────────────────────────────────────
   ipcMain.handle(
@@ -904,11 +917,15 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   // Persists a (possibly fixed) schema to the project's cache directory.
   ipcMain.handle(
     IPCChannel.SCHEMA_SAVE,
-    async (_event, req: SchemaSaveRequest): Promise<SchemaSaveResponse> => {
+    async (event, req: SchemaSaveRequest): Promise<SchemaSaveResponse> => {
+      assertMainFrameSender(event, getWindow());
       try {
         const warnings = validateSchemaWarnings(req.schema);
         if (warnings.length > 0) {
           return { ok: false, saved: false, error: `Schema is invalid: ${warnings.join('; ')}` };
+        }
+        if (schemaValidator.findDangerousWorkflowIds(cloneJson(req.schema)).length > 0) {
+          return { ok: false, saved: false, error: 'This setup uses commands CLUI will not save.' };
         }
         const saved = schemaCache.saveByDockerImage(req.schema);
         return { ok: true, saved };
@@ -1064,6 +1081,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
           return { ok: true };
         }
 
+        const allowedUrl = assertLoopbackWebAppUrl(req.url);
+        const allowedOrigin = allowedUrl.origin;
         const view = new WebContentsView({
           webPreferences: {
             contextIsolation: true,
@@ -1073,8 +1092,6 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
             partition: `persist:clui-web-${req.projectId.replace(/[^a-z0-9_-]/gi, '-')}`,
           },
         });
-        const allowedUrl = assertLoopbackWebAppUrl(req.url);
-        const allowedOrigin = allowedUrl.origin;
         // Deny-by-default permission prompts for embedded third-party content.
         view.webContents.session.setPermissionRequestHandler((_contents, permission, callback) => {
           callback(permission === 'clipboard-sanitized-write');
@@ -1088,13 +1105,16 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
           } catch { /* ignore malformed links */ }
           return { action: 'deny' };
         });
-        view.webContents.on('will-navigate', (event, target) => {
+        const keepOnLoopback = (event: Electron.Event, target: string) => {
           try {
             if (new URL(target).origin === allowedOrigin) return;
           } catch { /* treat malformed navigation as external */ }
           event.preventDefault();
           if (/^https?:\/\//i.test(target)) void shell.openExternal(target);
-        });
+        };
+        view.webContents.on('will-navigate', keepOnLoopback);
+        // Server-side redirects do not fire will-navigate.
+        view.webContents.on('will-redirect', keepOnLoopback);
         win.contentView.addChildView(view);
         activeWebView = { projectId: req.projectId, view, url: req.url };
         await view.webContents.loadURL(allowedUrl.toString());
@@ -1126,7 +1146,14 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   );
 
   // ── file:open ──────────────────────────────────────────────────────────
-  ipcMain.handle(IPCChannel.FILE_OPEN, async (_event, filePath: string): Promise<void> => {
+  // Opens a document with its usual app. Anything that would launch code
+  // (apps, scripts, executables) is refused: running things goes through
+  // schema execution only.
+  ipcMain.handle(IPCChannel.FILE_OPEN, async (event, filePath: string): Promise<void> => {
+    assertMainFrameSender(event, getWindow());
+    // The one app CLUI starts on request: Docker Desktop, from Settings.
+    const isDockerApp = process.platform === 'darwin' && filePath === '/Applications/Docker.app';
+    if (!isDockerApp && !isSafeToOpen(filePath)) throw new Error('CLUI only opens documents and folders, not programs.');
     await shell.openPath(filePath);
   });
 

@@ -14,11 +14,12 @@ const LOADER_FAILURE = /library not loaded|dyld|image not found|symbol not found
 
 /**
  * Starts the tool with its verify arguments. A tool is broken when it is gone,
- * cannot be started, crashes, hangs, or reports a loader failure. A plain
+ * cannot be started, crashes, or reports a loader failure. One that is only
+ * slow (hits the probe timeout) counts as healthy. A plain
  * non-zero exit is not treated as broken: some tools exit non-zero for
  * `--version`, and reinstalling them forever would help nobody.
  */
-export async function probeInstalledTool(binary: string, verifyArgs: string[]): Promise<ProbeResult> {
+export async function probeInstalledTool(binary: string, verifyArgs: string[], timeoutMs = PROBE_TIMEOUT_MS): Promise<ProbeResult> {
   let executable: string;
   try {
     executable = resolveExecutable(binary);
@@ -27,7 +28,7 @@ export async function probeInstalledTool(binary: string, verifyArgs: string[]): 
   }
   try {
     await execFileAsync(executable, verifyArgs, {
-      timeout: PROBE_TIMEOUT_MS,
+      timeout: timeoutMs,
       env: { ...process.env, PATH: executableSearchPath() },
       maxBuffer: 1024 * 1024,
     });
@@ -37,7 +38,11 @@ export async function probeInstalledTool(binary: string, verifyArgs: string[]): 
     const stderr = String(failure.stderr ?? '').trim();
     const firstLine = stderr.split('\n').find((line) => line.trim()) ?? '';
     if (failure.code === 'ENOENT' || failure.code === 'EACCES') return { status: 'broken', reason: `${binary} could not be started (${failure.code}).` };
-    if (failure.killed || failure.signal) return { status: 'broken', reason: firstLine || `${binary} crashed or did not respond.` };
+    // Killed by our own timeout: slow to start (a first-launch security scan,
+    // a Python tool compiling on first use) is not broken, and a forced
+    // reinstall on the way to a run would only make things slower.
+    if (failure.killed) return { status: 'healthy' };
+    if (failure.signal) return { status: 'broken', reason: firstLine || `${binary} crashed.` };
     if (LOADER_FAILURE.test(stderr)) return { status: 'broken', reason: firstLine.slice(0, 300) };
     return { status: 'healthy' };
   }

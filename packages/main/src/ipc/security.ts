@@ -1,3 +1,5 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 
 /** Only the trusted top-level renderer may invoke security-sensitive IPC. */
@@ -140,4 +142,37 @@ export async function confirmExecutionConsent(
   });
   assertMainFrameSender(event, getWindow());
   return result.response === 0;
+}
+
+/**
+ * Extensions macOS would run, install, or hand to an interpreter when the item
+ * is opened with its default app, plus link files that can point at one.
+ */
+const LAUNCHING_EXTENSIONS = new Set([
+  '.app', '.appex', '.bundle', '.plugin', '.prefpane', '.saver', '.kext', '.action', '.workflow',
+  '.command', '.tool', '.terminal', '.sh', '.bash', '.zsh', '.csh', '.ksh', '.fish',
+  '.py', '.pyw', '.pl', '.rb', '.php', '.js', '.jar', '.scpt', '.scptd', '.applescript',
+  '.pkg', '.mpkg', '.fileloc', '.webloc', '.inetloc', '.url', '.desktop', '.exe', '.bat', '.cmd', '.msi',
+]);
+
+/**
+ * Whether a renderer-supplied path may be handed to the system's "open":
+ * documents and plain folders yes; apps, scripts, installers, link files and
+ * anything marked executable no. Symlinks are judged by what they point to.
+ */
+export function isSafeToOpen(target: unknown): boolean {
+  if (typeof target !== 'string' || target.includes('\0') || !path.isAbsolute(target)) return false;
+  let real: string;
+  let stats: fs.Stats;
+  try {
+    real = fs.realpathSync(target);
+    stats = fs.statSync(real);
+  } catch {
+    return false;
+  }
+  for (const name of [target, real]) {
+    if (LAUNCHING_EXTENSIONS.has(path.extname(name).toLowerCase())) return false;
+  }
+  if (stats.isDirectory()) return true;
+  return stats.isFile() && (stats.mode & 0o111) === 0;
 }

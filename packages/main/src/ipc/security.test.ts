@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import type { BrowserWindow } from 'electron';
-import { assertMainFrameSender, confirmExecutionConsent, rejectLegacyLowLevelExecution, rejectUnmanagedFileCopy, requiresExecutionConsent, summarizeRunPaths } from './security.js';
+import { assertMainFrameSender, confirmExecutionConsent, isSafeToOpen, rejectLegacyLowLevelExecution, rejectUnmanagedFileCopy, requiresExecutionConsent, summarizeRunPaths } from './security.js';
 
 describe('IPC security guards', () => {
   const mainFrame = {};
@@ -119,5 +122,43 @@ describe('IPC security guards', () => {
     expect(summarizeRunPaths(['/Users/me/Pictures/IMG_1.HEIC'], ['/Users/me/Desktop'])).toBe('CLUI will read IMG_1.HEIC and save the result to Desktop.');
     expect(summarizeRunPaths([], ['/Users/me/Desktop'])).toBe('CLUI will write to Desktop.');
     expect(summarizeRunPaths([], [])).toBeNull();
+  });
+});
+
+describe('isSafeToOpen', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clui-open-'));
+  const make = (name: string, mode = 0o644) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, 'x', { mode });
+    fs.chmodSync(file, mode);
+    return file;
+  };
+
+  it('allows documents and plain folders', () => {
+    expect(isSafeToOpen(make('result.mp4'))).toBe(true);
+    expect(isSafeToOpen(dir)).toBe(true);
+  });
+
+  it('refuses apps, scripts, link files and executables', () => {
+    expect(isSafeToOpen(make('run.command'))).toBe(false);
+    expect(isSafeToOpen(make('Thing.APP'))).toBe(false);
+    expect(isSafeToOpen(make('x.fileloc'))).toBe(false);
+    expect(isSafeToOpen(make('tool', 0o755))).toBe(false);
+    const bundle = path.join(dir, 'Fake.app');
+    fs.mkdirSync(bundle);
+    expect(isSafeToOpen(bundle)).toBe(false);
+  });
+
+  it('judges a symlink by its target', () => {
+    const target = make('payload.command');
+    const link = path.join(dir, 'innocent.txt');
+    fs.symlinkSync(target, link);
+    expect(isSafeToOpen(link)).toBe(false);
+  });
+
+  it('refuses relative, missing and non-string paths', () => {
+    expect(isSafeToOpen('result.mp4')).toBe(false);
+    expect(isSafeToOpen(path.join(dir, 'missing.txt'))).toBe(false);
+    expect(isSafeToOpen(42)).toBe(false);
   });
 });

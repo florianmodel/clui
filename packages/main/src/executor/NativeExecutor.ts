@@ -8,7 +8,7 @@ import { executableSearchPath } from '../runtime/SystemPath.js';
 import type { ExecutionResult, LogCallback } from '../docker/DockerManager.js';
 import type { IExecutor, ExecuteOptions, CaptureResult } from './IExecutor.js';
 import { deliverOutputs, listFiles } from './output-delivery.js';
-import { SANDBOX_EXEC, buildSandboxProfile, osTempDir, sandboxAvailable } from './sandbox-profile.js';
+import { SANDBOX_EXEC, buildSandboxProfile, sandboxAvailable } from './sandbox-profile.js';
 
 function executionEnvironment(extra?: Record<string, string>): NodeJS.ProcessEnv {
   const allowed = ['HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'SHELL'];
@@ -74,7 +74,6 @@ export class NativeExecutor implements IExecutor {
             ...(opts.sandbox?.writableDirs ?? []),
             tempOutputDir,
             ...(tempInputDir ? [tempInputDir] : []),
-            osTempDir(),
           ])
         : undefined;
       const result = await this.spawnExecution(rewritten, { env, timeoutMs, sandboxProfile }, onLog);
