@@ -75,6 +75,12 @@ export interface ExecutionConfig {
   outputPattern?: string;       // Glob for expected output files
   successMessage?: string;
   estimatedDuration?: string;   // e.g. "~30 seconds per minute of video"
+  /**
+   * The job needs the internet (it downloads from or uploads to the web).
+   * Native runs are sealed without network unless this is true. Taken from
+   * the saved job only, never from a run request.
+   */
+  network?: boolean;
 }
 
 export interface Workflow {

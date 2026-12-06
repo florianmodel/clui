@@ -25,10 +25,11 @@ type Internals = {
   };
   managedTools: { canInstall: ReturnType<typeof vi.fn>; install: ReturnType<typeof vi.fn> };
   pythonTools: { canInstall: ReturnType<typeof vi.fn>; install: ReturnType<typeof vi.fn> };
+  nodeTools: { canInstall: ReturnType<typeof vi.fn>; install: ReturnType<typeof vi.fn> };
   prepareNativeRuntime: (entry: unknown, projectId: string, send: (stage: string, message: string) => void) => Promise<{ binary: string; version: string } | null>;
 };
 
-function setup(options: { installed?: boolean; canDownload?: boolean; canUv?: boolean; pm?: string | null; dockerOk?: boolean; downloadError?: string }) {
+function setup(options: { installed?: boolean; canDownload?: boolean; canUv?: boolean; canNode?: boolean; pm?: string | null; dockerOk?: boolean; downloadError?: string }) {
   const checkHealth = vi.fn(async () => ({ ok: options.dockerOk ?? false }));
   const manager = new ProjectManager({ checkHealth } as unknown as DockerManager, '/scripts') as unknown as Internals;
   manager.nativeInstall = {
@@ -46,6 +47,10 @@ function setup(options: { installed?: boolean; canDownload?: boolean; canUv?: bo
   manager.pythonTools = {
     canInstall: vi.fn(() => options.canUv ?? false),
     install: vi.fn(async () => '/tools/_uv/bin/vd'),
+  };
+  manager.nodeTools = {
+    canInstall: vi.fn(() => options.canNode ?? false),
+    install: vi.fn(async () => '/tools/_node/bin/svgo'),
   };
   const messages: string[] = [];
   const run = (projectKey: string) =>
@@ -113,10 +118,33 @@ describe('ProjectManager.prepareNativeRuntime', () => {
     expect(manager.nativeInstall.install).toHaveBeenCalledTimes(1);
   });
 
+  it('installs Node tools through the bundled Node.js, ahead of a global npm', async () => {
+    const { manager, run, checkHealth } = setup({ canNode: true, pm: 'npm' });
+    await expect(run('svg--svgo')).resolves.toEqual({ binary: 'svgo', version: '1.0' });
+    expect(manager.nodeTools.install).toHaveBeenCalledTimes(1);
+    expect(manager.nativeInstall.install).not.toHaveBeenCalled();
+    expect(checkHealth).not.toHaveBeenCalled();
+  });
+
+  it('needs neither npm nor Docker for a Node tool when the bundled Node.js can run', async () => {
+    const { manager, run, checkHealth } = setup({ canNode: true, pm: null, dockerOk: false });
+    await expect(run('svg--svgo')).resolves.toEqual({ binary: 'svgo', version: '1.0' });
+    expect(manager.nodeTools.install).toHaveBeenCalledTimes(1);
+    expect(checkHealth).not.toHaveBeenCalled();
+  });
+
+  it('falls back to a global npm on machines where the bundled Node.js cannot run', async () => {
+    const { manager, run } = setup({ canNode: false, pm: 'npm' });
+    await expect(run('svg--svgo')).resolves.toEqual({ binary: 'svgo', version: '1.0' });
+    expect(manager.nodeTools.install).not.toHaveBeenCalled();
+    expect(manager.nativeInstall.install).toHaveBeenCalledTimes(1);
+  });
+
   it('does not offer a download for tools CLUI has no pinned build of', async () => {
-    const { manager, run } = setup({ canDownload: true, canUv: true, pm: 'brew' });
+    const { manager, run } = setup({ canDownload: true, canUv: true, canNode: true, pm: 'brew' });
     await expect(run(FFMPEG)).resolves.toEqual({ binary: 'ffmpeg', version: '1.0' });
     expect(manager.managedTools.install).not.toHaveBeenCalled();
+    expect(manager.nodeTools.install).not.toHaveBeenCalled();
     expect(manager.nativeInstall.install).toHaveBeenCalledTimes(1);
   });
 

@@ -5,7 +5,10 @@ export interface InstallModeInputs {
   knownTool: boolean;
   /** The tool's binary is already on PATH. */
   binaryInstalled: boolean;
-  /** CLUI can download a pinned build of the tool for this machine. */
+  /**
+   * CLUI can install the tool by itself on this machine: a pinned binary
+   * download, or a pinned package through its own uv (Python) or Node.js runtime.
+   */
   managedDownloadAvailable: boolean;
   /** A package manager that can install the tool (brew/pip/npm/cargo) is present. */
   packageManagerAvailable: boolean;
@@ -17,7 +20,8 @@ export interface InstallModeInputs {
  * Decide how a project is installed and run.
  *
  * Known tools are native-first: Docker is only the fallback when the binary is
- * neither installed, downloadable by CLUI, nor installable via a package manager. Unknown repositories have no native route
+ * neither installed, installable by CLUI itself (pinned download, or its own
+ * uv / Node.js runtime), nor installable via a package manager. Unknown repositories have no native route
  * and always use Docker. Returns null when a known tool has no usable runtime.
  */
 export function chooseInstallMode(inputs: InstallModeInputs): InstallMode | null {
