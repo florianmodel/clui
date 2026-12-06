@@ -1,23 +1,34 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, shell } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
 import { registerIpcHandlers } from './ipc/index.js';
+import { registerAssistantHandlers } from './ipc/assistant-handlers.js';
+import { registerOpenRouterAuthHandlers } from './ipc/openrouter-auth-handlers.js';
+import { isMicrophoneRequestFromApp } from './ipc/security.js';
 import { buildAppMenu } from './menu.js';
-import { ConfigManager } from './config/ConfigManager.js';
+import { configManager } from './config/ConfigManager.js';
 import { IPCChannel } from '@gui-bridge/shared';
 import type { DockerStatusEvent } from '@gui-bridge/shared';
 import { DockerHealthMonitor } from './docker/DockerHealthMonitor.js';
 import { getUserDataDir } from './paths.js';
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
-const configManager = new ConfigManager();
+
+// The packaged app is named by electron-builder (productName). In development
+// Electron's own bundle runs, so name the app here: menus, About, and the
+// userData folder ("CLUI", the same folder the packaged app uses).
+app.setName('CLUI');
 const healthMonitor = new DockerHealthMonitor();
 
 let mainWindow: BrowserWindow | null = null;
 
 function getWindow(): BrowserWindow | null {
   return mainWindow;
+}
+
+function canOpenExternally(url: string): boolean {
+  return url.startsWith('https://') || url.startsWith('http://') || url.startsWith('mailto:');
 }
 
 function createWindow(): void {
@@ -36,18 +47,48 @@ function createWindow(): void {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      // Modern Electron sandboxes support both ipcRenderer and the
+      // webUtils.getPathForFile call used in the preload script.
+      sandbox: true,
     },
+  });
+
+  // Deny-by-default permission prompts (geolocation, notifications, camera…).
+  // The one exception is the microphone, for the voice assistant: audio only,
+  // and only for the app's own top-level page (never embedded web views).
+  mainWindow.webContents.session.setPermissionRequestHandler((wc, permission, callback, details) => {
+    callback(
+      permission === 'clipboard-sanitized-write' ||
+      isMicrophoneRequestFromApp(permission, details, wc === mainWindow?.webContents),
+    );
   });
 
   if (isDev) {
     mainWindow.loadURL('http://localhost:5173');
-    mainWindow.webContents.openDevTools();
+    // DevTools stay closed unless asked for (View → Toggle Developer Tools,
+    // or start with CLUI_DEVTOOLS=1).
+    if (process.env.CLUI_DEVTOOLS === '1') mainWindow.webContents.openDevTools();
   } else {
     mainWindow.loadFile(
       path.join(__dirname, '../../renderer/dist/index.html'),
     );
   }
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (canOpenExternally(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const currentUrl = mainWindow?.webContents.getURL();
+    if (url === currentUrl) return;
+    event.preventDefault();
+    if (canOpenExternally(url)) {
+      void shell.openExternal(url);
+    }
+  });
 
   // Save window bounds on close
   mainWindow.on('close', () => {
@@ -72,6 +113,11 @@ function createWindow(): void {
 /**
  * One-time migration: copy ~/.gui-bridge/ → app userData dir if userData is empty.
  * Runs silently — any failure is ignored to avoid blocking app startup.
+ *
+ * The legacy directory predates API-key encryption, so its config.json may
+ * contain plaintext keys. After copying, the legacy config is deleted and the
+ * migrated copy is restricted to owner-only permissions immediately (it would
+ * otherwise stay world-readable until the user's next settings change).
  */
 function migrateOldDataIfNeeded(): void {
   try {
@@ -79,18 +125,44 @@ function migrateOldDataIfNeeded(): void {
     const newDir = getUserDataDir();
 
     if (!fs.existsSync(oldDir)) return;
-    if (fs.existsSync(path.join(newDir, 'projects')) || fs.existsSync(path.join(newDir, 'config.json'))) return;
+    if (fs.existsSync(path.join(newDir, 'projects')) || fs.existsSync(path.join(newDir, 'config.json'))) {
+      // Migration already happened — make sure no plaintext copy lingers.
+      removeLegacyConfig(oldDir);
+      return;
+    }
 
     fs.mkdirSync(newDir, { recursive: true });
     fs.cpSync(oldDir, newDir, { recursive: true });
+    try {
+      fs.chmodSync(path.join(newDir, 'config.json'), 0o600);
+    } catch {
+      // Non-POSIX filesystem — best effort.
+    }
+    removeLegacyConfig(oldDir);
   } catch {
     // Migration failure is non-fatal — app continues with fresh data dir
   }
 }
 
+function removeLegacyConfig(oldDir: string): void {
+  try {
+    fs.rmSync(path.join(oldDir, 'config.json'), { force: true });
+  } catch {
+    // Best effort.
+  }
+}
+
 app.whenReady().then(() => {
+  // Development only: show CLUI's icon in the Dock instead of Electron's.
+  if (isDev && process.platform === 'darwin') {
+    const devIcon = path.join(app.getAppPath(), 'build', 'icon.png');
+    if (fs.existsSync(devIcon)) app.dock?.setIcon(devIcon);
+  }
+
   migrateOldDataIfNeeded();
   registerIpcHandlers(getWindow);
+  registerAssistantHandlers(getWindow);
+  registerOpenRouterAuthHandlers(getWindow);
   buildAppMenu(getWindow);
   createWindow();
 

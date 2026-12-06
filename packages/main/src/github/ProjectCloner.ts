@@ -5,6 +5,8 @@ import * as path from 'path';
 import { getProjectsDir } from '../paths.js';
 
 const execFileAsync = promisify(execFile);
+const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const REPO_RE = /^[A-Za-z0-9._-]+$/;
 
 export class ProjectCloner {
   private projectsDir: string;
@@ -22,6 +24,7 @@ export class ProjectCloner {
     repo: string,
     onProgress: (msg: string) => void,
   ): Promise<{ repoDir: string; commitSha?: string }> {
+    this.assertValidGitHubRepo(owner, repo);
     const projectId = `${owner}--${repo}`;
     const projectDir = path.join(this.projectsDir, projectId);
     const targetDir = path.join(projectDir, 'repo');
@@ -105,6 +108,7 @@ export class ProjectCloner {
    * Shell `rm -rf` is atomic and does not have this race condition.
    */
   async forceRemove(dirPath: string): Promise<void> {
+    this.assertInsideProjectsDir(dirPath);
     try {
       await execFileAsync('rm', ['-rf', dirPath], { timeout: 15_000 });
     } catch {
@@ -132,7 +136,9 @@ export class ProjectCloner {
   }
 
   getProjectDir(projectId: string): string {
-    return path.join(this.projectsDir, projectId);
+    const projectDir = path.join(this.projectsDir, projectId);
+    this.assertInsideProjectsDir(projectDir);
+    return projectDir;
   }
 
   private createTempCloneDir(projectDir: string): string {
@@ -140,6 +146,7 @@ export class ProjectCloner {
   }
 
   private async cloneIntoDir(owner: string, repo: string, targetDir: string): Promise<void> {
+    this.assertInsideProjectsDir(targetDir);
     const cloneArgs = [
       'clone', '--depth', '1', '--template=',
       `https://github.com/${owner}/${repo}.git`,
@@ -149,6 +156,7 @@ export class ProjectCloner {
   }
 
   private async cleanupStaleTempClones(projectDir: string): Promise<void> {
+    this.assertInsideProjectsDir(projectDir);
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(projectDir, { withFileTypes: true });
@@ -159,6 +167,20 @@ export class ProjectCloner {
     for (const entry of entries) {
       if (!entry.isDirectory() || !entry.name.startsWith('.repo-clone-')) continue;
       await this.forceRemove(path.join(projectDir, entry.name));
+    }
+  }
+
+  private assertValidGitHubRepo(owner: string, repo: string): void {
+    if (!OWNER_RE.test(owner) || !REPO_RE.test(repo) || repo === '.' || repo === '..') {
+      throw new Error('Invalid GitHub repository identifier.');
+    }
+  }
+
+  private assertInsideProjectsDir(candidatePath: string): void {
+    const projectsRoot = path.resolve(this.projectsDir);
+    const resolved = path.resolve(candidatePath);
+    if (resolved !== projectsRoot && !resolved.startsWith(projectsRoot + path.sep)) {
+      throw new Error('Refusing to operate outside the projects directory.');
     }
   }
 }

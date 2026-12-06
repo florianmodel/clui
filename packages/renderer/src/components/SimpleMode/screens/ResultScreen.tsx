@@ -1,213 +1,147 @@
 import { useState, useEffect } from 'react';
 import type { ExecLogEvent, FileInfo } from '@gui-bridge/shared';
+import { Button, Disclosure, Icon, LogBox, iconForText } from '../../ui/index.js';
+import { sizeSummary } from './resultSizes.js';
+import './ResultScreen.css';
 
 interface Props {
+  jobTitle?: string;
   outputFiles: string[];
+  outputDir: string;
   logs: ExecLogEvent[];
+  /** Files the person chose as inputs, for the before/after size line. */
+  inputFiles?: string[];
   onRunAgain: () => void;
-  onNewTask: () => void;
+  onDone: () => void;
 }
 
-export function ResultScreen({ outputFiles, logs, onRunAgain, onNewTask }: Props) {
-  const [fileInfos, setFileInfos] = useState<Map<string, FileInfo>>(new Map());
-  const [showLogs, setShowLogs] = useState(false);
-  const [copiedPath, setCopiedPath] = useState<string | null>(null);
+/** Path helpers that work for both / and \ separators. */
+function baseName(p: string): string {
+  return p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+}
+
+function fileUrl(p: string): string {
+  const normalized = p.replace(/\\/g, '/');
+  return encodeURI(`file://${normalized.startsWith('/') ? '' : '/'}${normalized}`).replace(/#/g, '%23');
+}
+
+function savedLabel(outputDir: string): string {
+  const name = baseName(outputDir);
+  return name === 'Desktop' ? 'Saved to Desktop' : `Saved to ${name}`;
+}
+
+export function ResultScreen({ jobTitle, outputFiles, outputDir, logs, inputFiles, onRunAgain, onDone }: Props) {
+  const [infos, setInfos] = useState<Record<string, FileInfo>>({});
+  const [inputSizes, setInputSizes] = useState<number[] | null>(null);
 
   useEffect(() => {
-    // Load info for each output file
+    let cancelled = false;
     for (const filePath of outputFiles) {
-      window.electronAPI.files.getInfo({ filePath }).then((res) => {
-        if (res.ok && res.info) {
-          setFileInfos((prev) => new Map(prev).set(filePath, res.info!));
-        }
+      void window.electronAPI.files.getInfo({ filePath }).then((res) => {
+        if (!cancelled && res.ok && res.info) setInfos((prev) => ({ ...prev, [filePath]: res.info! }));
       });
     }
+    return () => { cancelled = true; };
   }, [outputFiles]);
 
-  async function openFile(filePath: string) {
-    await window.electronAPI.files.open(filePath);
+  const inputKey = (inputFiles ?? []).join('\n');
+  useEffect(() => {
+    let cancelled = false;
+    setInputSizes(null);
+    if (inputKey === '') return;
+    void Promise.all(inputKey.split('\n').map((filePath) => window.electronAPI.files.getInfo({ filePath })
+      .then((res) => (res.ok && res.info ? res.info.size : null)).catch(() => null)))
+      .then((sizes) => { if (!cancelled && sizes.every((n): n is number => n !== null)) setInputSizes(sizes); });
+    return () => { cancelled = true; };
+  }, [inputKey]);
+
+  const outputSizes = outputFiles.length > 0 && outputFiles.every((f) => infos[f]) ? outputFiles.map((f) => infos[f].size) : null;
+  const summary = inputFiles && inputFiles.length > 0 ? sizeSummary(inputSizes, outputSizes) : null;
+
+  const open = (p: string) => void window.electronAPI.files.open(p);
+  const reveal = (p: string) => void window.electronAPI.files.showInFinder(p);
+  const folderName = outputDir ? baseName(outputDir) : 'your Desktop';
+
+  function renderBig(filePath: string) {
+    const info = infos[filePath];
+    const name = baseName(filePath);
+    return (
+      <div className="ui-card rs-big">
+        <div className="rs-preview">
+          {info?.previewable && info.type === 'image'
+            ? <img src={fileUrl(filePath)} alt={name} onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+            : <Icon name={info?.type === 'video' ? 'video' : info?.type === 'audio' ? 'audio' : iconForText(name)} size={48} />}
+        </div>
+        <div>
+          <div className="rs-name">{name}</div>
+          <div className="ui-small ui-muted">
+            {[info?.sizeLabel, savedLabel(outputDir)].filter(Boolean).join(' · ')}
+          </div>
+        </div>
+        <div className="ui-row">
+          <Button variant="primary" icon="external" onClick={() => open(filePath)}>Open</Button>
+          <Button variant="secondary" icon="folder" onClick={() => reveal(filePath)}>Show in Finder</Button>
+        </div>
+      </div>
+    );
   }
 
-  async function showInFinder(filePath: string) {
-    await window.electronAPI.files.showInFinder(filePath);
+  function renderRow(filePath: string) {
+    const info = infos[filePath];
+    const name = baseName(filePath);
+    return (
+      <div key={filePath} className="ui-card rs-row">
+        <div className="rs-thumb">
+          {info?.previewable && info.type === 'image'
+            ? <img src={fileUrl(filePath)} alt="" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+            : <Icon name={iconForText(name)} size={20} />}
+        </div>
+        <div className="rs-grow">
+          <div className="rs-name" title={filePath}>{name}</div>
+          {info && <div className="ui-small ui-muted">{info.sizeLabel}</div>}
+        </div>
+        <Button variant="secondary" size="sm" onClick={() => open(filePath)}>Open</Button>
+        <Button variant="ghost" size="sm" onClick={() => reveal(filePath)}>Show in Finder</Button>
+      </div>
+    );
   }
-
-  async function copyPath(filePath: string) {
-    await window.electronAPI.clipboard.write(filePath);
-    setCopiedPath(filePath);
-    setTimeout(() => setCopiedPath(null), 1500);
-  }
-
-  const hasFiles = outputFiles.length > 0;
 
   return (
-    <div style={styles.root}>
-      <div style={styles.content}>
-        {/* Success header */}
-        <div style={styles.successHeader}>
-          <div style={styles.successIcon}>✓</div>
-          <div>
-            <div style={styles.successTitle}>Done!</div>
-            <div style={styles.successSub}>
-              {hasFiles ? `${outputFiles.length} file${outputFiles.length > 1 ? 's' : ''} ready` : 'Completed successfully'}
-            </div>
-          </div>
-        </div>
-
-        {/* Output files */}
-        {hasFiles && (
-          <div style={styles.filesSection}>
-            <div style={styles.sectionLabel}>Output files</div>
-            <div style={styles.filesList}>
-              {outputFiles.map((filePath) => {
-                const info = fileInfos.get(filePath);
-                const name = filePath.split('/').pop() ?? filePath;
-
-                return (
-                  <div key={filePath} style={styles.fileCard}>
-                    {/* Preview */}
-                    {info?.previewable && (
-                      <img
-                        src={`file://${filePath}`}
-                        alt={name}
-                        style={styles.preview}
-                        onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
-                      />
-                    )}
-                    {info?.type === 'video' && (
-                      <div style={styles.videoPreview}>
-                        <span style={styles.videoIcon}>🎬</span>
-                      </div>
-                    )}
-                    {info?.type === 'audio' && (
-                      <div style={styles.videoPreview}>
-                        <span style={styles.videoIcon}>🎵</span>
-                      </div>
-                    )}
-
-                    <div style={styles.fileInfo}>
-                      <div style={styles.fileName}>{name}</div>
-                      {info && (
-                        <div style={styles.fileMeta}>
-                          {info.sizeLabel}
-                          {info.extension && ` · ${info.extension.toUpperCase()}`}
-                        </div>
-                      )}
-                    </div>
-
-                    <div style={styles.fileActions}>
-                      <button type="button" style={styles.actionBtn} onClick={() => openFile(filePath)} title="Open file">
-                        Open
-                      </button>
-                      <button type="button" style={styles.actionBtn} onClick={() => showInFinder(filePath)} title="Show in Finder">
-                        Show
-                      </button>
-                      <button
-                        type="button"
-                        style={{ ...styles.actionBtn, color: copiedPath === filePath ? 'var(--green)' : 'var(--text-muted)' }}
-                        onClick={() => copyPath(filePath)}
-                        title="Copy path"
-                      >
-                        {copiedPath === filePath ? '✓' : 'Copy'}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Action buttons */}
-        <div style={styles.actions}>
-          <button type="button" style={styles.runAgainBtn} onClick={onRunAgain}>
-            Run again
-          </button>
-          <button type="button" style={styles.newTaskBtn} onClick={onNewTask}>
-            New task
-          </button>
-        </div>
-
-        {/* Logs toggle */}
-        <button type="button" style={styles.logsToggle} onClick={() => setShowLogs((v) => !v)}>
-          {showLogs ? 'Hide' : 'Show'} logs ({logs.length})
-        </button>
-
-        {showLogs && (
-          <div style={styles.logsPanel}>
-            {logs.map((log, i) => (
-              <div key={i} style={{ ...styles.logLine, color: log.stream === 'stderr' ? 'var(--red)' : 'var(--text)' }}>
-                {log.line}
-              </div>
-            ))}
-          </div>
-        )}
+    <div className="ui-page ui-page--narrow">
+      <div className="rs-head" role="status">
+        <span className="rs-check"><Icon name="check" size={20} /></span>
+        <h1 className="ui-h1">{jobTitle ? `${jobTitle} is done` : 'Done'}</h1>
       </div>
+
+      {summary && <p className="rs-summary" role="status">{summary}</p>}
+
+      {outputFiles.length === 0 && (
+        <div className="ui-stack">
+          <p className="ui-lead">The result is in {folderName}.</p>
+          {outputDir && <div><Button variant="secondary" icon="folder" onClick={() => reveal(outputDir)}>Show folder</Button></div>}
+        </div>
+      )}
+      {outputFiles.length === 1 && renderBig(outputFiles[0])}
+      {outputFiles.length > 1 && (
+        <div className="ui-stack">
+          <div className="ui-row">
+            <span className="ui-small ui-muted rs-grow">{outputFiles.length} files · {savedLabel(outputDir)}</span>
+            <Button variant="primary" icon="folder" onClick={() => reveal(outputDir || outputFiles[0])}>Show in Finder</Button>
+          </div>
+          {outputFiles.map(renderRow)}
+        </div>
+      )}
+
+      <div className="rs-footer">
+        <Button variant="secondary" onClick={onRunAgain}>Do it again</Button>
+        <Button variant="ghost" onClick={onDone}>Done</Button>
+      </div>
+
+      {logs.length > 0 && (
+        <Disclosure label="Details">
+          <LogBox lines={logs.map((l) => l.line)} />
+        </Disclosure>
+      )}
     </div>
   );
 }
-
-const styles: Record<string, React.CSSProperties> = {
-  root: { flex: 1, display: 'flex', justifyContent: 'center', padding: '32px 24px' },
-  content: { width: '100%', maxWidth: 520, display: 'flex', flexDirection: 'column', gap: 24 },
-  successHeader: {
-    display: 'flex', alignItems: 'center', gap: 16,
-    padding: '20px 24px', borderRadius: 14,
-    background: 'rgba(34,197,94,0.08)', border: '1px solid rgba(34,197,94,0.2)',
-  },
-  successIcon: {
-    width: 44, height: 44, borderRadius: '50%',
-    background: 'rgba(34,197,94,0.15)', border: '2px solid rgba(34,197,94,0.3)',
-    display: 'flex', alignItems: 'center', justifyContent: 'center',
-    fontSize: 20, color: 'var(--green)', flexShrink: 0,
-  },
-  successTitle: { fontSize: 20, fontWeight: 700, color: 'var(--text)' },
-  successSub: { fontSize: 13, color: 'var(--text-muted)', marginTop: 2 },
-  filesSection: { display: 'flex', flexDirection: 'column', gap: 10 },
-  sectionLabel: { fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' as const, letterSpacing: '0.06em' },
-  filesList: { display: 'flex', flexDirection: 'column', gap: 8 },
-  fileCard: {
-    display: 'flex', alignItems: 'center', gap: 12,
-    padding: '12px 14px', borderRadius: 10,
-    border: '1px solid var(--border)', background: 'var(--surface)',
-  },
-  preview: { width: 44, height: 44, borderRadius: 6, objectFit: 'cover' as const, flexShrink: 0 },
-  videoPreview: {
-    width: 44, height: 44, borderRadius: 6, flexShrink: 0,
-    background: 'var(--surface-2)', border: '1px solid var(--border)',
-    display: 'flex', alignItems: 'center', justifyContent: 'center',
-  },
-  videoIcon: { fontSize: 20 },
-  fileInfo: { flex: 1, minWidth: 0 },
-  fileName: { fontSize: 13, fontWeight: 600, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const },
-  fileMeta: { fontSize: 11, color: 'var(--text-muted)', marginTop: 2 },
-  fileActions: { display: 'flex', gap: 4 },
-  actionBtn: {
-    background: 'transparent', border: '1px solid var(--border)', borderRadius: 6,
-    color: 'var(--text-muted)', fontSize: 11, cursor: 'pointer', padding: '3px 8px',
-    fontFamily: 'inherit',
-  },
-  actions: { display: 'flex', gap: 10 },
-  runAgainBtn: {
-    flex: 1, padding: '12px 20px', borderRadius: 10, border: 'none',
-    background: 'var(--accent)', color: 'var(--bg)',
-    fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
-  },
-  newTaskBtn: {
-    flex: 1, padding: '12px 20px', borderRadius: 10,
-    border: '1px solid var(--border)', background: 'transparent',
-    color: 'var(--text)', fontSize: 14, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
-  },
-  logsToggle: {
-    background: 'transparent', border: 'none',
-    color: 'var(--text-muted)', fontSize: 12, cursor: 'pointer',
-    textDecoration: 'underline', fontFamily: 'inherit',
-    alignSelf: 'center' as const,
-  },
-  logsPanel: {
-    background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8,
-    padding: '10px 12px', maxHeight: 200, overflowY: 'auto' as const,
-    display: 'flex', flexDirection: 'column', gap: 2,
-  },
-  logLine: { fontSize: 11, fontFamily: 'var(--font-mono)', lineHeight: 1.5, whiteSpace: 'pre-wrap' as const },
-};

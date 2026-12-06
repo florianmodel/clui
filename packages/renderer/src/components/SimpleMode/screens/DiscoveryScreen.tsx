@@ -1,59 +1,141 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
+  classifyDiscoveryInput,
+  parseGitHubRepositoryInput,
   type ProjectMeta,
+  type SearchResult,
   findCuratedToolMatches,
   friendlyProjectName,
-  getToolIconForRepo,
 } from '@gui-bridge/shared';
+import { BackButton, Button, Disclosure, Icon, Notice, Progress, iconForText } from '../../ui/index.js';
+import { isMissingKeyError, isRateLimitError } from './flowUtils.js';
+import './ProjectFlow.css';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface Props {
   intent: string;
   installedProjects: ProjectMeta[];
-  onInstall: (owner: string, repo: string, name: string) => void;
+  onInstall: (owner: string, repo: string, name: string, searchResult: SearchResult) => void;
   onOpenProject: (projectId: string) => void;
   onBack: () => void;
+  onNeedKey: () => void;
 }
 
 type State = 'loading' | 'results' | 'empty' | 'error';
 
-// Unified result card data — local and LLM results share the same shape
 interface ResultCard {
   owner: string;
   repo: string;
-  icon: string;
   description: string;
   why: string;
+  searchResult: SearchResult;
 }
 
-// ── Component ─────────────────────────────────────────────────────────────────
+const VISIBLE_RESULTS = 5;
 
-export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenProject, onBack }: Props) {
+function headingFor(intent: string): string {
+  const text = intent.trim().replace(/\s+/g, ' ');
+  if (text.length <= 60) return `Results for \u201c${text}\u201d`;
+  const cut = text.slice(0, 60);
+  const lastSpace = cut.lastIndexOf(' ');
+  const short = (lastSpace > 20 ? cut.slice(0, lastSpace) : cut).replace(/[\s,.;:]+$/, '');
+  return `Results for \u201c${short}\u2026\u201d`;
+}
+
+export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenProject, onBack, onNeedKey }: Props) {
   const [state, setState] = useState<State>('loading');
   const [results, setResults] = useState<ResultCard[]>([]);
-  const [source, setSource] = useState<'local' | 'llm'>('local');
+  const [source, setSource] = useState<'local' | 'github' | 'llm'>('local');
   const [error, setError] = useState('');
+  const [errorKind, setErrorKind] = useState<'generic' | 'rate' | 'offline' | 'key'>('generic');
+  const [showAll, setShowAll] = useState(false);
   const [installingId, setInstallingId] = useState<string | null>(null);
+  const searchSeq = useRef(0);
+  const [hasKey, setHasKey] = useState(true);
+
+  useEffect(() => {
+    window.electronAPI.config.get()
+      .then((res) => setHasKey(res.hasApiKey || !!res.config.mockMode))
+      .catch(() => setHasKey(true));
+  }, []);
 
   useEffect(() => {
     void search();
   }, [intent]);
 
+  function failWith(message: string, rateLimited = false) {
+    setError(message);
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const keyMissing = isMissingKeyError(message);
+    setErrorKind(keyMissing ? 'key' : offline ? 'offline' : rateLimited || isRateLimitError(message) ? 'rate' : 'generic');
+    setState('error');
+    if (keyMissing) onNeedKey();
+  }
+
   async function search() {
+    // Superseded searches (intent changed mid-flight) must not clobber the
+    // results of the newer one.
+    const seq = ++searchSeq.current;
+    const stale = () => seq !== searchSeq.current;
+
     setState('loading');
     setResults([]);
     setError('');
+    setErrorKind('generic');
+    setShowAll(false);
 
-    // 1. Try local curated list first — instant, no network
+    const inputKind = classifyDiscoveryInput(intent);
+    if (inputKind === 'repository') {
+      try {
+        const res = await window.electronAPI.github.search({ query: intent });
+        if (stale()) return;
+        if (!res.ok) {
+          failWith(res.error ?? 'Search failed', !!res.rateLimited);
+          return;
+        }
+        const exactRef = parseGitHubRepositoryInput(intent);
+        const githubResults = exactRef ? (res.results ?? []).slice(0, 1) : (res.results ?? []).slice(0, 8);
+        if (githubResults.length === 0) {
+          setState('empty');
+          return;
+        }
+        setResults(githubResults.map((item) => ({
+          owner: item.owner,
+          repo: item.repo,
+          description: item.description || 'No description provided.',
+          why: exactRef ? 'Matches the address you entered' : 'The name matches your search',
+          searchResult: item,
+        })));
+        setSource('github');
+        setState('results');
+        return;
+      } catch (err) {
+        if (stale()) return;
+        failWith(err instanceof Error ? err.message : 'Search failed');
+        return;
+      }
+    }
+
+    // Task descriptions keep the curated, task-oriented recommendation flow.
     const localMatches = findCuratedToolMatches(intent);
     if (localMatches.length > 0) {
       setResults(localMatches.map((t) => ({
         owner: t.owner,
         repo: t.repo,
-        icon: t.icon,
         description: t.description,
         why: t.why,
+        searchResult: {
+          owner: t.owner,
+          repo: t.repo,
+          fullName: `${t.owner}/${t.repo}`,
+          description: t.description,
+          stars: 0,
+          language: 'Unknown',
+          topics: [],
+          lastUpdated: '',
+          htmlUrl: `https://github.com/${t.owner}/${t.repo}`,
+        },
       })));
       setSource('local');
       setState('results');
@@ -63,214 +145,157 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
     // 2. Fall back to LLM-powered GitHub recommendation
     try {
       const res = await window.electronAPI.github.recommend({ description: intent });
-      if (!res.ok || !res.repos || res.repos.length === 0) {
+      if (stale()) return;
+      if (!res.ok) {
+        failWith(res.error ?? 'Search failed', !!(res as { rateLimited?: boolean }).rateLimited);
+        return;
+      }
+      if (!res.repos || res.repos.length === 0) {
         setState('empty');
         return;
       }
       setResults(res.repos.slice(0, 3).map((s) => ({
         owner: s.owner,
         repo: s.repo,
-        icon: getToolIconForRepo(s.repo),
         description: s.description,
         why: s.why,
+        searchResult: {
+          owner: s.owner,
+          repo: s.repo,
+          fullName: `${s.owner}/${s.repo}`,
+          description: s.description,
+          stars: 0,
+          language: 'Unknown',
+          topics: [],
+          lastUpdated: '',
+          htmlUrl: `https://github.com/${s.owner}/${s.repo}`,
+        },
       })));
       setSource('llm');
       setState('results');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Search failed');
-      setState('error');
+      if (stale()) return;
+      failWith(err instanceof Error ? err.message : 'Search failed');
     }
   }
 
-  function handleUse(card: ResultCard) {
+  async function handleUse(card: ResultCard) {
     const projectId = `${card.owner}--${card.repo}`;
     const existing = installedProjects.find((p) => p.projectId === projectId);
 
-    if (existing?.status === 'ready') {
+    if (existing?.status === 'ready' || existing?.status === 'unsupported') {
       onOpenProject(projectId);
       return;
     }
 
+    const name = friendlyProjectName(card.repo);
+    if (source !== 'local') {
+      const confirmation = await window.electronAPI.dialog.confirm({
+        title: `Set up ${name}?`,
+        message: "CLUI hasn't tested this one yet. It will download it and check that it works on this Mac.",
+        detail: 'If it is a web app, its setup scripts run on this Mac with your user permissions.',
+        confirmLabel: 'Set up',
+      });
+      if (!confirmation.confirmed) return;
+    }
     setInstallingId(projectId);
-    onInstall(card.owner, card.repo, friendlyProjectName(card.repo));
+    onInstall(card.owner, card.repo, name, card.searchResult);
   }
 
+  const isRepoInput = classifyDiscoveryInput(intent) === 'repository';
+  const visible = showAll ? results : results.slice(0, VISIBLE_RESULTS);
+
   return (
-    <div style={styles.root}>
-      <div style={styles.content}>
-        {/* Back + intent display */}
-        <div style={styles.topRow}>
-          <button type="button" style={styles.backBtn} onClick={onBack}>← Back</button>
-          <div style={styles.intentBubble}>"{intent}"</div>
+    <div className="ui-page ui-page--narrow">
+      <BackButton onClick={onBack} />
+      <h1 className="ui-h1">{headingFor(intent)}</h1>
+
+      {state === 'loading' && (
+        <div className="pf-center" role="status">
+          <Progress label="Searching" />
+          <p className="ui-muted">Looking for the right tool…</p>
         </div>
+      )}
 
-        {state === 'loading' && (
-          <div style={styles.loadingBlock}>
-            <div style={styles.loadingDots}>
-              <span style={{ ...styles.dot, animationDelay: '0ms' }} />
-              <span style={{ ...styles.dot, animationDelay: '200ms' }} />
-              <span style={{ ...styles.dot, animationDelay: '400ms' }} />
-            </div>
-            <div style={styles.loadingText}>Finding the right tool for you…</div>
-          </div>
-        )}
-
-        {state === 'results' && (
-          <>
-            <div style={styles.sectionTitle}>
-              {source === 'llm' ? 'AI suggestion' : 'Best matches'}
-            </div>
-            <div style={styles.cards}>
-              {results.map((card) => {
-                const projectId = `${card.owner}--${card.repo}`;
-                const existing = installedProjects.find((p) => p.projectId === projectId);
-                const isInstalled = existing?.status === 'ready';
-                const isInstalling = installingId === projectId;
-
-                return (
-                  <div key={projectId} style={styles.card}>
-                    <div style={styles.cardHeader}>
-                      <span style={styles.cardIcon}>{card.icon}</span>
-                      <div style={styles.cardMeta}>
-                        <div style={styles.cardName}>{friendlyProjectName(card.repo)}</div>
-                        <div style={styles.cardSlug}>{card.owner}/{card.repo}</div>
-                      </div>
-                      {isInstalled && <span style={styles.installedBadge}>Installed</span>}
-                    </div>
-                    <div style={styles.cardDesc}>{card.description}</div>
-                    {card.why && (
-                      <div style={styles.cardWhy}>
-                        <span style={styles.cardWhyIcon}>✓</span> {card.why}
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      style={{ ...styles.useBtn, opacity: isInstalling ? 0.6 : 1 }}
-                      onClick={() => handleUse(card)}
-                      disabled={isInstalling}
-                    >
-                      {isInstalled ? 'Open →' : isInstalling ? 'Setting up…' : 'Use this tool →'}
-                    </button>
+      {state === 'results' && (
+        <>
+          <ul className="ui-stack" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+            {visible.map((card, index) => {
+              const projectId = `${card.owner}--${card.repo}`;
+              const existing = installedProjects.find((p) => p.projectId === projectId);
+              const isInstalled = existing?.status === 'ready';
+              const isInstalling = installingId === projectId;
+              const name = friendlyProjectName(card.repo);
+              return (
+                <li key={projectId} className="ui-card pf-card">
+                  <span className="pf-card__icon"><Icon name={iconForText(`${name} ${card.description}`)} size={20} /></span>
+                  <div className="pf-card__body">
+                    <h2 className="pf-card__title">{name}</h2>
+                    <p className="pf-card__desc">{card.description}</p>
+                    {card.why && <p className="pf-card__why">{card.why}</p>}
+                    {source === 'llm' && <p className="pf-card__why">Suggested by AI</p>}
                   </div>
-                );
-              })}
-            </div>
-            <button type="button" style={styles.tryAgainBtn} onClick={onBack}>
-              Try different words
-            </button>
-          </>
-        )}
-
-        {state === 'empty' && (
-          <div style={styles.emptyBlock}>
-            <div style={styles.emptyIcon}>🔍</div>
-            <div style={styles.emptyTitle}>No tools found for that</div>
-            <div style={styles.emptyDesc}>
-              Try describing what file type you're working with, like "compress MP4 video" or "resize PNG images".
-            </div>
-            <button type="button" style={styles.primaryBtn} onClick={onBack}>
-              Try again
-            </button>
+                  <Button
+                    className="pf-card__action"
+                    variant={index === 0 && !isInstalled ? 'primary' : 'secondary'}
+                    loading={isInstalling}
+                    onClick={() => void handleUse(card)}
+                    aria-label={`${isInstalled ? 'Open' : 'Use this'}: ${name}`}
+                  >
+                    {isInstalled ? 'Open' : 'Use this'}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="ui-row">
+            {!showAll && results.length > VISIBLE_RESULTS && (
+              <Button variant="ghost" size="sm" onClick={() => setShowAll(true)}>Show more</Button>
+            )}
+            <Button variant="ghost" size="sm" onClick={onBack}>Try different words</Button>
           </div>
-        )}
+          {!hasKey && (
+            <Notice action={<Button size="sm" onClick={onNeedKey}>Connect</Button>}>
+              These are matches by name. Connect an AI service and CLUI can understand what you described.
+            </Notice>
+          )}
+        </>
+      )}
 
-        {state === 'error' && (
-          <div style={styles.emptyBlock}>
-            <div style={styles.emptyIcon}>⚠️</div>
-            <div style={styles.emptyTitle}>Something went wrong</div>
-            <div style={styles.emptyDesc}>{error}</div>
-            <div style={styles.btnRow}>
-              <button type="button" style={styles.primaryBtn} onClick={() => void search()}>Retry</button>
-              <button type="button" style={styles.secondaryBtn} onClick={onBack}>Go back</button>
-            </div>
+      {state === 'empty' && (
+        <div className="pf-center">
+          <h2 className="ui-h2">Nothing found for that</h2>
+          <p className="ui-muted">
+            {isRepoInput
+              ? 'Check the spelling, or paste the full address of the project.'
+              : 'Try saying what kind of file you have, for example “compress a video” or “resize photos”.'}
+          </p>
+          <div><Button variant="secondary" onClick={onBack}>Try different words</Button></div>
+        </div>
+      )}
+
+      {state === 'error' && (
+        <div className="pf-center" role="alert">
+          <h2 className="ui-h2">
+            {errorKind === 'key'
+              ? 'Connect an AI service to find new tools.'
+              : errorKind === 'offline'
+                ? "You\u2019re offline. Finding new tools needs the internet."
+                : errorKind === 'rate'
+                  ? 'Too many searches in a short time. Try again in a minute.'
+                  : "CLUI couldn\u2019t search right now. Check your connection and try again."}
+          </h2>
+          <div className="ui-row">
+            {errorKind === 'key'
+              ? <Button variant="primary" onClick={onNeedKey}>Connect</Button>
+              : <Button variant="primary" onClick={() => void search()}>Try again</Button>}
+            <Button variant="secondary" onClick={onBack}>Back</Button>
           </div>
-        )}
-      </div>
+          {error && errorKind !== 'key' && (
+            <Disclosure label="Details"><div className="ui-small ui-muted ui-mono">{error}</div></Disclosure>
+          )}
+        </div>
+      )}
     </div>
   );
 }
-
-const styles: Record<string, React.CSSProperties> = {
-  root: { flex: 1, display: 'flex', justifyContent: 'center', padding: '32px 24px' },
-  content: { width: '100%', maxWidth: 540, display: 'flex', flexDirection: 'column', gap: 20 },
-  topRow: { display: 'flex', alignItems: 'center', gap: 12 },
-  backBtn: {
-    background: 'transparent', border: 'none',
-    color: 'var(--text-muted)', fontSize: 13, cursor: 'pointer', padding: '4px 0',
-    fontFamily: 'inherit',
-  },
-  intentBubble: {
-    flex: 1, padding: '6px 14px',
-    background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 20,
-    fontSize: 13, color: 'var(--text)', fontStyle: 'italic',
-  },
-  loadingBlock: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, marginTop: 60 },
-  loadingDots: { display: 'flex', gap: 8 },
-  dot: {
-    width: 10, height: 10, borderRadius: '50%', background: 'var(--accent)',
-    animation: 'bounce 1.2s infinite',
-    display: 'inline-block',
-  },
-  loadingText: { fontSize: 14, color: 'var(--text-muted)' },
-  sectionTitle: {
-    fontSize: 13, fontWeight: 700, color: 'var(--text-muted)',
-    textTransform: 'uppercase' as const, letterSpacing: '0.06em',
-  },
-  cards: { display: 'flex', flexDirection: 'column', gap: 10 },
-  card: {
-    padding: '16px 18px', borderRadius: 12,
-    border: '1px solid var(--border)', background: 'var(--surface)',
-    display: 'flex', flexDirection: 'column', gap: 10,
-  },
-  cardHeader: { display: 'flex', alignItems: 'center', gap: 10 },
-  cardIcon: { fontSize: 24, flexShrink: 0 },
-  cardMeta: { flex: 1 },
-  cardName: { fontSize: 15, fontWeight: 700, color: 'var(--text)' },
-  cardSlug: { fontSize: 11, color: 'var(--text-muted)', marginTop: 1 },
-  installedBadge: {
-    fontSize: 10, fontWeight: 700, padding: '2px 8px',
-    background: 'rgba(34,197,94,0.15)', color: 'var(--green)',
-    borderRadius: 10, border: '1px solid rgba(34,197,94,0.2)',
-  },
-  cardDesc: { fontSize: 12, color: 'var(--text)', lineHeight: 1.5 },
-  cardWhy: {
-    display: 'flex', alignItems: 'flex-start', gap: 6,
-    fontSize: 12, color: 'var(--text-muted)',
-    background: 'var(--surface-2)', borderRadius: 8, padding: '8px 10px',
-  },
-  cardWhyIcon: { color: 'var(--green)', flexShrink: 0 },
-  useBtn: {
-    padding: '10px 16px', borderRadius: 8, border: 'none',
-    background: 'var(--accent)', color: 'var(--bg)',
-    fontSize: 13, fontWeight: 700, cursor: 'pointer',
-    alignSelf: 'flex-start' as const,
-    transition: 'opacity 0.15s',
-    fontFamily: 'inherit',
-  },
-  tryAgainBtn: {
-    background: 'transparent', border: 'none',
-    color: 'var(--text-muted)', fontSize: 12, cursor: 'pointer',
-    textAlign: 'center' as const, textDecoration: 'underline',
-    fontFamily: 'inherit',
-  },
-  emptyBlock: {
-    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14,
-    marginTop: 60, textAlign: 'center' as const,
-  },
-  emptyIcon: { fontSize: 40 },
-  emptyTitle: { fontSize: 18, fontWeight: 700, color: 'var(--text)' },
-  emptyDesc: { fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.6, maxWidth: 360 },
-  primaryBtn: {
-    padding: '10px 20px', borderRadius: 10, border: 'none',
-    background: 'var(--accent)', color: 'var(--bg)',
-    fontSize: 13, fontWeight: 700, cursor: 'pointer',
-    fontFamily: 'inherit',
-  },
-  secondaryBtn: {
-    padding: '10px 20px', borderRadius: 10,
-    border: '1px solid var(--border)', background: 'transparent',
-    color: 'var(--text)', fontSize: 13, fontWeight: 600, cursor: 'pointer',
-    fontFamily: 'inherit',
-  },
-  btnRow: { display: 'flex', gap: 10 },
-};

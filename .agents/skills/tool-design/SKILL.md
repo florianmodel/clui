@@ -1,0 +1,1 @@
+../../../../Skills/agent-skills-for-context-engineering/skills/tool-design/SKILL.md

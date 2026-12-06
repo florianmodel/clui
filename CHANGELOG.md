@@ -2,6 +2,83 @@
 
 ## Unreleased
 
+Removed Transcribe, Windows export and GitHub source builds to keep CLUI focused on local file jobs.
+
+### Review fixes before merging
+
+- The setup test sandbox can no longer get other apps to act for it: `open` and the Apple Events scripting tools are blocked, and sandboxed runs may no longer write anywhere in the shared temp folder.
+- A tool that is only slow to start is no longer reinstalled before a run.
+- Embedded web apps cannot be redirected to a site outside this machine.
+- Opening a file from CLUI refuses apps, scripts and other executables; saving a setup from the window now applies the same powerful-command check as other saves; two quick clicks can no longer start two runs.
+- A damaged local key file is kept aside instead of being overwritten.
+- Added CI: build (with type-checks) and both test suites on macOS for every pull request.
+
+### No more repeated password prompts
+
+- On Mac builds that are not signed with an Apple Developer ID (development runs and today's packaged builds), macOS asked for the login password on every launch, because it cannot remember Keychain access for such apps. API keys are now encrypted with a key file in CLUI's own data folder on those builds, so there is no prompt. The existing keys are moved over the first time the app starts, which asks for the password one last time.
+- Trade-off: on unsigned builds another program running as the same user could read the keys. Developer-ID-signed builds keep using the Keychain, which does not prompt for a properly signed app.
+- A stored key bundle that cannot be read (for example, the prompt was dismissed) is no longer overwritten when an unrelated setting is saved.
+
+### Made for you
+
+- When you ask for something new to be made (for example a page with a confetti animation) and agree to the plan, CLUI now makes it: a single self-contained page, opened in your browser when it is ready.
+- Everything made is kept under **Made for you** in the sidebar, where it can be opened again, shown in its folder, or moved to the Trash. Files live in `<userData>/creations/`.
+- Made pages cannot use the network: a content security policy placed ahead of the generated content allows inline code only. Only a plan the conversation already showed can be built, and the page is checked for completeness and size before it is saved.
+- Not yet: results of tool runs are not listed here, and made pages cannot read or change files.
+
+### Voice assistant (first version)
+
+- The app now opens on a voice screen: tap the circle, say what you need, and the assistant asks short non-technical questions, then proposes a plan. Saying "yes" or pressing **Go ahead** hands tool-shaped requests to the existing find-and-install flow. Requests the AI would handle itself are recognised but not carried out yet.
+- Hands-free: the end of each sentence is detected locally, and talking over the assistant interrupts it. One OpenAI audio model (`openai/gpt-audio-mini`, through OpenRouter) hears the recording and answers in speech; the plan is then read from the transcript by the configured OpenRouter model. If the audio model fails, the conversation continues with speech-to-text, the chat model, and text-to-speech. An OpenRouter key is required. Audio is sent to OpenRouter; nothing is processed locally.
+- The assistant never refuses a request as too big: things that would have to be built are planned under a "build" route (see **Made for you**). Broken or cut-off model replies are never shown or read aloud.
+- The microphone is the only device permission the app grants, for audio only and only to its own window.
+
+### Tools without Docker or Homebrew
+
+- **App-managed tools.** CLUI now downloads yt-dlp, pandoc, and ripgrep itself into `<userData>/tools/` on macOS (arm64, x64) and Linux x64. Every download is pinned to an exact URL, size, and SHA-256; redirects are restricted to GitHub's asset hosts; archives are never unpacked to disk (only the one binary is extracted, in memory); and a file is installed only after the checksum and a Mach-O/ELF check pass.
+- **Python tools without Python.** VisiData is installed through a pinned `uv` that CLUI downloads itself. uv fetches its own Python and keeps everything under `<userData>/tools/_uv`; nothing is installed into the system Python or the home directory. The package version is pinned; its dependencies are resolved at install time.
+- **Native-first installs.** Known tools now use an already-installed binary, then CLUI's own download, then Homebrew/pip/npm/cargo, and only then Docker. Community-template installs follow the same order instead of always building an image. A canceled download stops the install rather than falling through to another route.
+- **Tool lookup.** Native runs, CLI analysis, and install checks search the managed tools folder and the extended system path (Homebrew and version-manager locations), so tools are found when the app is launched from Finder.
+- The setup screen no longer requires Docker or a package manager on platforms where managed tools are available.
+
+### OpenRouter
+
+- Added OpenRouter as a third AI provider, pre-selected on the setup screen, with a configurable model (default `openai/gpt-6-luna`). The key is encrypted and masked like the other provider keys; the model name is validated in the main process and the endpoint URL is fixed there.
+- Selecting a provider that already has a saved key in Simple settings now makes it the active provider.
+
+### Windows executable export
+
+- Added a Windows export screen, accessible without an AI key or Docker setup. Supported upstream releases currently include yt-dlp's `.exe` and ripgrep's portable ZIP.
+- Added bounded downloads, upstream SHA-256 comparison, static Windows x64 checks, ZIP path/size checks, persisted job history, cancellation, and native-dialog saves with provenance manifests. Exported binaries are never executed locally.
+- Added a user-owned GitHub Actions source-build pilot for pinned yt-dlp and fzf commits. It includes a fixed workflow, encrypted token settings, native dispatch confirmation, status/cancellation, and restart reconciliation. Final artifacts are published only after the workflow's Windows fixture job. Recipe revision 2 passed live Windows builds and fixtures for both documented source commits.
+- Added main-process security/lifecycle regression tests and a renderer test suite for export responses and source-build polling.
+
+### Security hardening
+
+- **Schema execution gates.** Step ids are validated against a safe charset (`[A-Za-z0-9_-]{1,64}`) in `SchemaValidator` and re-checked at the executor boundary, closing a path-traversal vector where a hostile schema id could escape the `/input` sandbox directories. A new `findDangerousWorkflowIds()` check blocks persistence of AI-generated or refined schemas containing dangerous shell constructs (previously warnings only).
+- **Registry validation.** Community-registry templates are now run through the same schema validation and dangerous-construct gate as LLM output before being written to disk; invalid hits fall through to local generation instead of installing unverified commands.
+- **Per-run confirmation for powerful shell commands.** `exec:schema-run` re-validates every workflow at the execution boundary and shows a native warning dialog listing the exact command before running workflows that contain destructive or networked shell constructs.
+- **Host execution consent.** Every native workflow and every schema execution using renderer-selected input/output paths now requires one main-process dialog showing the complete resolved command and separate read/write paths. Cancellation, dialog errors, malformed resolution, and replaced renderer frames clear the active slot before any executor copy, mount, or spawn.
+- **Legacy IPC lockdown.** The low-level `exec:run` channel that accepted arbitrary Docker commands, mounts, and environment values is disabled, as is unmanaged `file:copy`; security-sensitive IPC also rejects guest frames and stale windows.
+- **Consent gate for web-app installs.** Installing a detected web application now requires an explicit dialog listing the repository npm scripts that will run with user permissions; declining aborts the installation.
+- **Path safety.** `HistoryStore` now resolves history files through prefix-checked project ids in the canonical userData projects directory (previously raw renderer-supplied ids could traverse anywhere, and data was written to the legacy `~/.gui-bridge` tree). Docker image build paths from the renderer are confined to the app root and projects directory.
+- **Secret handling.** `config:get` masks API keys to short previews so plaintext key material never crosses the IPC boundary; legacy plaintext `~/.gui-bridge/config.json` is deleted after migration and migrated configs are restricted to owner-only permissions immediately.
+- **Shell quoting hardening.** Host paths substituted into pre-escaped native shell scripts are quote-escaped, so paths containing apostrophes can no longer terminate quoting and execute trailing input.
+- **Embedded web view restrictions.** Attached web applications may only load loopback http(s) URLs (`127.0.0.1`/localhost), with deny-by-default permission prompts.
+- **Window hardening.** Renderer windows now run with `sandbox: true` and deny-by-default permission request handlers.
+- **Process robustness.** Per-project locks serialize install/update/remove operations; native package-manager installs gained cancellation and a 15-minute timeout; the non-interactive `sudo apt-get` install path was removed; containers gained a PID limit to blunt fork bombs; hung health-check timers are cleaned up.
+- **Smaller fixes.** Finder-mode node script whitelist no longer accepts shell metacharacters; error log written owner-only (it contains resolved command lines); voice transcription enforces media file types and a 2 GB size cap; spawned processes receive an allowlisted environment; update checks distinguish "up to date" from "could not check"; fixed renderer async races in install completion, project opening, discovery search, run listener cleanup, and web-view attach/detach ordering.
+
+### CLUI 2.0 — Curated-first
+
+- Repositioned CLUI around task-oriented local file tools while retaining arbitrary GitHub repositories as an explicitly Experimental capability.
+- Added persisted Verified, Compatible, Experimental, and Needs-attention support tiers.
+- Added post-generation executable preflight, workflow consistency checks, shell-risk checks, and verification reports.
+- Added durable installation checkpoints, classified failures, and retry/resume behavior.
+- Added informed confirmation before installing or running experimental workflows.
+- Reduced environment-variable exposure for native and folder command execution.
+- Added verification and installation-state regression tests and restored a working ESLint setup.
+
 ### Added
 
 - Extended Simple mode Finder with first-class file support: users can now choose single files, see recent files, inspect file context in plain language, edit safe Finder-style details, and open or install matching tools directly from the file screen.

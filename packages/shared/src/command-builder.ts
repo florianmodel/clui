@@ -27,6 +27,17 @@ export interface ResolvedExecution {
  * Cross-platform basename — works in Node and browser without importing 'path'.
  * Returns the last path segment after any '/' or '\'.
  */
+/** `{step_id}` or `{step_id.stem}`. Group 1 = step id, group 2 = ".stem". */
+export const PLACEHOLDER_PATTERN = /\{(\w+)(\.stem)?\}/g;
+
+type PlaceholderUsage = 'whole' | 'inline' | 'stem';
+
+/** "IMG_0001.HEIC" → "IMG_0001"; ".hidden" and "README" stay as they are. */
+function fileStem(fileName: string): string {
+  const dot = fileName.lastIndexOf('.');
+  return dot > 0 ? fileName.slice(0, dot) : fileName;
+}
+
 function basename(filePath: string): string {
   return filePath.replace(/\\/g, '/').split('/').pop() ?? filePath;
 }
@@ -40,7 +51,8 @@ function quoteForPreview(value: string): string {
     : value;
 }
 
-function shellEscape(value: string): string {
+/** POSIX single-quote escaping — safe to embed inside '…' in a shell script. */
+export function shellEscape(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
@@ -140,7 +152,7 @@ function buildValueResolver(
   const steps = new Map(workflow.steps.map((step) => [step.id, step]));
   const bindingMap = new Map(bindings.map((binding) => [binding.stepId, binding]));
 
-  return (stepId: string, shellMode: boolean, usage: 'whole' | 'inline'): string | null => {
+  return (stepId: string, shellMode: boolean, usage: PlaceholderUsage): string | null => {
     const step = steps.get(stepId);
     const raw = inputs[stepId];
 
@@ -149,12 +161,21 @@ function buildValueResolver(
     if (step.type === 'file_input' || step.type === 'directory_input') {
       const binding = bindingMap.get(stepId);
       if (!binding) return null;
+      if (usage === 'stem') {
+        // {step.stem}: the chosen file's name without its extension, so an
+        // output can keep the original name ("IMG_0001.HEIC" → "IMG_0001").
+        if (step.type !== 'file_input' || step.multiple) return null;
+        const stem = fileStem(basename(binding.sourcePaths[0]));
+        return shellMode ? shellEscape(stem) : stem;
+      }
       if (usage === 'inline' && step.type === 'file_input' && !step.multiple) {
         const fileName = basename(binding.sourcePaths[0]);
         return shellMode ? shellEscape(fileName) : fileName;
       }
       return shellMode ? shellEscape(binding.containerValue) : binding.containerValue;
     }
+
+    if (usage === 'stem') return null;
 
     if (step.type === 'checkbox' || step.type === 'toggle') {
       const enabled = normalizeBoolean(raw);
@@ -171,18 +192,18 @@ function buildValueResolver(
 function resolveArgToken(
   token: string,
   workflow: Workflow,
-  resolveValue: (stepId: string, shellMode: boolean, usage: 'whole' | 'inline') => string | null,
+  resolveValue: (stepId: string, shellMode: boolean, usage: PlaceholderUsage) => string | null,
 ): string | null {
-  const placeholders = Array.from(token.matchAll(/\{(\w+)\}/g));
+  const placeholders = Array.from(token.matchAll(PLACEHOLDER_PATTERN));
   if (placeholders.length === 0) return token;
 
-  if (placeholders.length === 1 && token === placeholders[0][0]) {
+  if (placeholders.length === 1 && token === placeholders[0][0] && !placeholders[0][2]) {
     return resolveValue(placeholders[0][1], false, 'whole');
   }
 
   let resolved = token;
   for (const match of placeholders) {
-    const value = resolveValue(match[1], false, 'inline');
+    const value = resolveValue(match[1], false, match[2] ? 'stem' : 'inline');
     if (value === null) return null;
     resolved = resolved.replaceAll(match[0], value);
   }
@@ -193,7 +214,7 @@ function resolveArgToken(
 function resolveArgs(
   workflow: Workflow,
   args: string[],
-  resolveValue: (stepId: string, shellMode: boolean, usage: 'whole' | 'inline') => string | null,
+  resolveValue: (stepId: string, shellMode: boolean, usage: PlaceholderUsage) => string | null,
 ): string[] {
   const resolved: string[] = [];
 
@@ -216,9 +237,10 @@ function resolveArgs(
 
 function resolveShellScript(
   script: string,
-  resolveValue: (stepId: string, shellMode: boolean, usage: 'whole' | 'inline') => string | null,
+  resolveValue: (stepId: string, shellMode: boolean, usage: PlaceholderUsage) => string | null,
 ): string {
-  return script.replace(/\{(\w+)\}/g, (match, stepId, offset, source) => {
+  return script.replace(PLACEHOLDER_PATTERN, (match, stepId, stem, offset, source) => {
+    if (stem) return resolveValue(stepId, true, 'stem') ?? '';
     const before = offset === 0 ? '' : source[offset - 1];
     const after = source[offset + match.length] ?? '';
     const usage =

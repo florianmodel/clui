@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   collectInputBindings,
   resolveExecution,
+  shellEscape,
   type Workflow,
 } from '@gui-bridge/shared';
 
@@ -135,5 +136,36 @@ describe('command-builder execution resolution', () => {
 
     expect(resolved.mode).toBe('shell');
     expect(resolved.shellScript).toContain('/input/input_files/*.pdf');
+  });
+});
+
+describe('{step.stem} placeholder', () => {
+  const workflow: Workflow = {
+    id: 'convert', name: 'Convert', description: '',
+    steps: [
+      { id: 'photo', label: 'Photo', type: 'file_input', required: true },
+      { id: 'many', label: 'Many', type: 'file_input', required: false, multiple: true },
+      { id: 'note', label: 'Note', type: 'text_input', required: false },
+    ],
+    execute: { executable: 'magick', args: ['/input/photo/{photo}', '/output/{photo.stem}.jpg'], outputDir: '/output' },
+  };
+
+  it('is the chosen file name without its extension', () => {
+    const run = resolveExecution(workflow, { photo: '/Users/me/IMG_0001.HEIC' });
+    expect(run.args).toEqual(['/input/photo/IMG_0001.HEIC', '/output/IMG_0001.jpg']);
+    const dotted = resolveExecution(workflow, { photo: '/x/my.holiday.photo.png' });
+    expect(dotted.args?.at(-1)).toBe('/output/my.holiday.photo.jpg');
+  });
+
+  it('is shell-escaped in shell mode', () => {
+    const shell: Workflow = { ...workflow, execute: { shellScript: 'magick /input/photo/{photo} /output/{photo.stem}.jpg', outputDir: '/output' } };
+    const run = resolveExecution(shell, { photo: "/x/it's me; rm -rf ~.png" });
+    expect(run.shellScript).toContain(`/output/${shellEscape("it's me; rm -rf ~")}.jpg`);
+  });
+
+  it('is dropped for multi-file and non-file steps', () => {
+    const odd: Workflow = { ...workflow, execute: { executable: 'magick', args: ['-a', '{many.stem}', '-b', '{note.stem}', 'end'], outputDir: '/output' } };
+    const run = resolveExecution(odd, { photo: '/x/a.png', many: ['/x/b.png'], note: 'hi' });
+    expect(run.args).toEqual(['end']);
   });
 });

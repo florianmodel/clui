@@ -205,7 +205,7 @@ export class FileContextService {
         id: `tool:${projectId}:${installed ? 'open' : 'install'}`,
         type: installed ? 'open-project' : 'install-project',
         kind: installed ? 'open-tool' : 'install-tool',
-        label: `${installed ? 'Open' : 'Install'} ${friendlyProjectName(tool.repo)}`,
+        label: `${installed ? 'Open' : 'Set up'} ${friendlyProjectName(tool.repo)}`,
         description: tool.why,
         icon: tool.icon || getToolIconForRepo(tool.repo),
         projectId,

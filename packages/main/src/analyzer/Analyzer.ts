@@ -7,9 +7,11 @@ import { ArgparseIntrospector } from './introspectors/ArgparseIntrospector.js';
 import { ClickIntrospector } from './introspectors/ClickIntrospector.js';
 import type { ILLMClient } from './LLMClient.js';
 import { SchemaCache } from './SchemaCache.js';
+import { SchemaValidator } from './SchemaValidator.js';
 
 export class Analyzer {
   private schemaCache = new SchemaCache();
+  private schemaValidator = new SchemaValidator();
 
   constructor(
     private docker: DockerManager,
@@ -229,6 +231,18 @@ export class Analyzer {
     });
     const { schema, warnings } = await llmClient.generateUISchema(dump, dockerImage);
 
+    // Structural validation + hard gate: a schema containing dangerous shell
+    // constructs is never cached or returned, so prompt-injected commands from
+    // README/help content cannot reach executors.
+    this.schemaValidator.validate(schema);
+    const dangerous = this.schemaValidator.findDangerousWorkflowIds(schema);
+    if (dangerous.length > 0) {
+      throw new Error(
+        `Generated interface was rejected: workflow(s) ${dangerous.join(', ')} contain ` +
+        'powerful shell constructs. Re-generate, or edit the tool\u2019s workflows manually.',
+      );
+    }
+
     // If the LLM did a repair pass, let the user know
     if (warnings.some(w => w.includes('placeholder mismatch') || w.includes('multi-file'))) {
       onProgress({ stage: 'generating-ui', message: 'Repairing schema issues…' });
@@ -269,6 +283,13 @@ export class Analyzer {
     }
 
     const refined = await llmClient.refineUISchema(currentSchema, dump, dockerImage, feedback);
+    this.schemaValidator.validate(refined);
+    const dangerous = this.schemaValidator.findDangerousWorkflowIds(refined);
+    if (dangerous.length > 0) {
+      throw new Error(
+        `Refined interface was rejected: workflow(s) ${dangerous.join(', ')} contain powerful shell constructs.`,
+      );
+    }
     this.schemaCache.save(cacheKey, refined);
     onProgress({ stage: 'complete', message: 'Schema refined.' });
 

@@ -4,8 +4,13 @@ import { buildSchemaGenerationPrompt, buildRefinementPrompt, buildRepairPrompt }
 import { SchemaValidator } from './SchemaValidator.js';
 import { MODELS, TOKEN_LIMITS } from './models.js';
 
+/** `intent` is the person's own words: untrusted, only ever read by the prompt builder. */
+export interface GenerateOptions {
+  intent?: string;
+}
+
 export interface ILLMClient {
-  generateUISchema(dump: CapabilityDump, dockerImage: string): Promise<{ schema: UISchema; warnings: string[] }>;
+  generateUISchema(dump: CapabilityDump, dockerImage: string, options?: GenerateOptions): Promise<{ schema: UISchema; warnings: string[] }>;
   refineUISchema(
     currentSchema: UISchema,
     dump: CapabilityDump,
@@ -25,8 +30,8 @@ export class LLMClient implements ILLMClient {
     this.client = new Anthropic({ apiKey });
   }
 
-  async generateUISchema(dump: CapabilityDump, dockerImage: string): Promise<{ schema: UISchema; warnings: string[] }> {
-    const userPrompt = buildSchemaGenerationPrompt(dump, dockerImage);
+  async generateUISchema(dump: CapabilityDump, dockerImage: string, options?: GenerateOptions): Promise<{ schema: UISchema; warnings: string[] }> {
+    const userPrompt = buildSchemaGenerationPrompt(dump, dockerImage, options);
 
     // Turn 1: generate initial schema
     const response = await this.client.messages.create({
@@ -141,7 +146,7 @@ export class LLMClient implements ILLMClient {
 
 /** Mock LLM client that returns a basic schema without calling the API. */
 export class MockLLMClient implements ILLMClient {
-  async generateUISchema(dump: CapabilityDump, dockerImage: string): Promise<{ schema: UISchema; warnings: string[] }> {
+  async generateUISchema(dump: CapabilityDump, dockerImage: string, options?: GenerateOptions): Promise<{ schema: UISchema; warnings: string[] }> {
     // Simulate a short delay
     await new Promise(resolve => setTimeout(resolve, 800));
 

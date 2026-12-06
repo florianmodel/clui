@@ -23,6 +23,7 @@ export enum IPCChannel {
   // Execution — request/response to start; push for streaming
   EXEC_RUN = 'exec:run',
   EXEC_SCHEMA_RUN = 'exec:schema-run',  // high-level: workflow + inputs
+  EXEC_PREVIEW = 'exec:preview',        // what a run would do (command, reads, writes)
   EXEC_CANCEL = 'exec:cancel',     // renderer → main (stop running container)
   EXEC_LOG = 'exec:log',           // main → renderer (streaming)
   EXEC_COMPLETE = 'exec:complete', // main → renderer (final result)
@@ -49,17 +50,27 @@ export enum IPCChannel {
 
   // Schema save (persist fixed schema to cache)
   SCHEMA_SAVE = 'schema:save',
+  // Persist one fixed job's command into the project's saved setup
+  SCHEMA_SAVE_FIXED_JOB = 'schema:saveFixedJob',
+
+  // Tool health (push: main → renderer) while CLUI repairs a broken tool before a run
+  TOOL_REPAIR_PROGRESS = 'tool:repairProgress',
 
   // GitHub search
   GITHUB_SEARCH = 'github:search',
 
   // Project management
   PROJECT_INSTALL = 'project:install',
+  PROJECT_INSTALL_CANCEL = 'project:installCancel',
   PROJECT_INSTALL_PROGRESS = 'project:installProgress', // push: main → renderer
   PROJECT_LIST = 'project:list',
   PROJECT_GET = 'project:get',
   PROJECT_REMOVE = 'project:remove',
   PROJECT_OPEN_FOLDER = 'project:openFolder',
+  PROJECT_LAUNCH = 'project:launch',
+  PROJECT_WEB_ATTACH = 'project:webAttach',
+  PROJECT_WEB_BOUNDS = 'project:webBounds',
+  PROJECT_WEB_DETACH = 'project:webDetach',
   PROJECT_GENERATE_UI = 'project:generateUi',
   PROJECT_IMPROVE = 'project:improve',
   WORKFLOW_ADD = 'workflow:add',
@@ -112,6 +123,22 @@ export enum IPCChannel {
   FOLDER_RUN_LOG = 'folder:runLog',
   FOLDER_RUN_COMPLETE = 'folder:runComplete',
   FOLDER_RUN_URL = 'folder:runUrl',
+
+  // Local voice service (loopback-only)
+  ASSISTANT_TURN = 'assistant:turn',
+  ASSISTANT_PLAN = 'assistant:plan',
+  ASSISTANT_END = 'assistant:end',
+  ASSISTANT_BUILD = 'assistant:build',
+  CREATIONS_LIST = 'creations:list',
+  CREATIONS_OPEN = 'creations:open',
+  CREATIONS_SHOW = 'creations:show',
+  CREATIONS_REMOVE = 'creations:remove',
+  CREATIONS_RENAME = 'creations:rename',
+
+  // Sign in with OpenRouter (OAuth PKCE; the key never crosses IPC)
+  OPENROUTER_SIGN_IN_START = 'openrouter:signInStart',
+  OPENROUTER_SIGN_IN_CANCEL = 'openrouter:signInCancel',
+  OPENROUTER_SIGN_IN_STATUS = 'openrouter:signInStatus',
 }
 
 // Re-export for convenience in handlers
@@ -162,6 +189,8 @@ export interface ExecRunResponse {
   runId?: string;
   containerId?: string;
   error?: string;
+  /** True when the person declined the consent dialog (not an error). */
+  canceled?: boolean;
 }
 
 export interface ExecLogEvent {
@@ -222,6 +251,19 @@ export interface SchemaLoadResponse {
   error?: string;
 }
 
+export interface ExecPreviewResponse {
+  ok: boolean;
+  /** Plain sentence: what CLUI will read and where it saves. */
+  summary?: string;
+  /** The exact command the run will start. */
+  command?: string;
+  reads?: string[];
+  writes?: string[];
+  /** True for powerful shell commands, which still ask in a separate confirmation. */
+  needsConfirm?: boolean;
+  error?: string;
+}
+
 export interface ExecSchemaRunRequest {
   workflow: Workflow;
   dockerImage: string;
@@ -261,11 +303,22 @@ export interface WindowConfig {
   y?: number;
 }
 
+export type LLMProvider = 'anthropic' | 'openai' | 'openrouter';
+
+/** Default OpenRouter model when the user has not chosen one. */
+export const DEFAULT_OPENROUTER_MODEL = 'openai/gpt-6-luna';
+
+/** Allowed shape of an OpenRouter model slug: "vendor/model" with an optional ":variant". */
+export const OPENROUTER_MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}(:[A-Za-z0-9._-]{1,32})?$/;
+
 export interface AppConfig {
   anthropicApiKey?: string;
   openaiApiKey?: string;
+  openrouterApiKey?: string;
   /** Which LLM provider to use. Defaults to 'anthropic'. */
-  llmProvider?: 'anthropic' | 'openai';
+  llmProvider?: LLMProvider;
+  /** OpenRouter model slug (e.g. "openai/gpt-6-luna"). Falls back to the built-in default when unset. */
+  openrouterModel?: string;
   /** Use mock LLM client (no API key needed, returns a basic schema) */
   mockMode?: boolean;
   /** Set to true after the user completes first-run onboarding */
@@ -277,6 +330,8 @@ export interface AppConfig {
 }
 
 export interface ConfigGetResponse {
+  /** App config as seen by the renderer: API key fields are masked previews
+   * (e.g. "sk-…abcd"), never plaintext. Plaintext keys stay in main only. */
   config: AppConfig;
   hasApiKey: boolean;
 }
@@ -284,7 +339,9 @@ export interface ConfigGetResponse {
 export interface ConfigSetRequest {
   anthropicApiKey?: string;
   openaiApiKey?: string;
-  llmProvider?: 'anthropic' | 'openai';
+  openrouterApiKey?: string;
+  llmProvider?: LLMProvider;
+  openrouterModel?: string;
   mockMode?: boolean;
   onboardingComplete?: boolean;
   uiMode?: 'simple' | 'classic';
@@ -292,7 +349,7 @@ export interface ConfigSetRequest {
 
 export interface ValidateKeyRequest {
   apiKey: string;
-  provider?: 'anthropic' | 'openai';
+  provider?: LLMProvider;
 }
 
 export interface ValidateKeyResponse {
@@ -327,6 +384,21 @@ export interface ExecAutofixResponse {
 
 export interface SchemaSaveRequest {
   schema: UISchema;
+}
+
+export interface SchemaSaveFixedJobRequest {
+  projectId: string;
+  /** Id of a job that already exists in the project's saved setup. */
+  workflowId: string;
+  /** The fixed command. Only this part of the job is accepted. */
+  execute: Workflow['execute'];
+}
+
+export interface ToolRepairEvent {
+  projectId: string;
+  state: 'repairing' | 'repaired' | 'failed';
+  /** Plain-language status line, e.g. "CLUI is repairing FFmpeg…". */
+  message: string;
 }
 
 export interface SchemaSaveResponse {
@@ -364,7 +436,38 @@ export interface GithubSearchResponse {
 
 // ── Project management ─────────────────────────────────────────────────────
 
-export type ProjectStatus = 'ready' | 'no-schema' | 'error';
+export type ProjectStatus = 'installing' | 'ready' | 'no-schema' | 'error' | 'unsupported';
+export type SupportTier = 'verified' | 'compatible' | 'experimental' | 'unsupported';
+export type VerificationCheckStatus = 'passed' | 'failed' | 'skipped';
+
+export interface VerificationCheck {
+  id: string;
+  label: string;
+  status: VerificationCheckStatus;
+  detail: string;
+}
+
+export interface VerificationReport {
+  verifiedAt: string;
+  executableReady: boolean;
+  schemaValid: boolean;
+  runnableWorkflowCount: number;
+  checks: VerificationCheck[];
+}
+
+export type InstallStage = 'cloning' | 'detecting' | 'registry' | 'installing' | 'building' | 'analyzing' | 'generating' | 'verifying' | 'complete' | 'error';
+
+export interface InstallState {
+  projectId: string;
+  stage: InstallStage;
+  message: string;
+  startedAt: string;
+  updatedAt: string;
+  completedStages: InstallStage[];
+  retryable: boolean;
+  errorCategory?: 'network' | 'runtime' | 'analysis' | 'generation' | 'verification' | 'filesystem' | 'unknown';
+  error?: string;
+}
 
 export interface ProjectMeta {
   projectId: string;  // "{owner}--{repo}"
@@ -377,6 +480,9 @@ export interface ProjectMeta {
   installedAt: string;
   dockerImage: string;
   status: ProjectStatus;
+  supportTier?: SupportTier;
+  supportReason?: string;
+  verification?: VerificationReport;
   error?: string;
   repoDir: string;
   /** Absolute path to schema.json, if generated */
@@ -385,19 +491,28 @@ export interface ProjectMeta {
   commitSha?: string;
   /** How the UISchema was obtained */
   schemaSource?: 'registry' | 'llm' | 'cache';
-  /** How the tool is executed — 'docker' (default) or 'native' (no Docker required) */
-  executionMode?: 'docker' | 'native';
+  /** Broad project shape detected after cloning. */
+  projectType?: 'cli' | 'web-app';
+  /** How the project is executed. */
+  executionMode?: 'docker' | 'native' | 'web';
   /** Binary name for native execution (e.g. 'ffmpeg', 'yt-dlp') */
   nativeBinary?: string;
   /** Detected version of the natively-installed binary */
   nativeVersion?: string;
   /** Explicit invocation used for CLI analysis / help collection. */
   analyzerCommand?: string[];
+  /** Runtime metadata for locally hosted web applications. */
+  webApp?: {
+    packageManager: 'npm';
+    startScript: string;
+    setupScript?: string;
+    framework?: string;
+  };
 }
 
 export interface InstallProgressEvent {
   projectId: string;
-  stage: 'cloning' | 'detecting' | 'registry' | 'installing' | 'building' | 'analyzing' | 'generating' | 'complete' | 'error';
+  stage: InstallStage;
   message: string;
 }
 
@@ -407,6 +522,8 @@ export interface NativeCapabilities {
   hasPip: boolean;
   hasNpm: boolean;
   hasCargo: boolean;
+  /** CLUI can download some tools itself on this machine (no package manager or Docker needed). */
+  hasManagedTools?: boolean;
   platform: string;
 }
 
@@ -414,11 +531,23 @@ export interface ProjectInstallRequest {
   owner: string;
   repo: string;
   searchResult: SearchResult;
+  /** What the person asked for, in their words. Untrusted plain text (main bounds it to 300 characters); it only informs the AI prompt. */
+  intent?: string;
 }
 
 export interface ProjectInstallResponse {
   ok: boolean;
   meta?: ProjectMeta;
+  error?: string;
+}
+
+export interface ProjectInstallCancelRequest {
+  projectId: string;
+}
+
+export interface ProjectInstallCancelResponse {
+  ok: boolean;
+  canceled: boolean;
   error?: string;
 }
 
@@ -435,6 +564,43 @@ export interface ProjectGetResponse {
   meta?: ProjectMeta;
   schema?: UISchema;
   error?: string;
+}
+
+export interface ProjectLaunchRequest {
+  projectId: string;
+}
+
+export interface ProjectLaunchResponse {
+  ok: boolean;
+  url?: string;
+  error?: string;
+}
+
+export interface WebViewBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ProjectWebAttachRequest {
+  projectId: string;
+  url: string;
+  bounds: WebViewBounds;
+}
+
+export interface ProjectWebViewResponse {
+  ok: boolean;
+  error?: string;
+}
+
+export interface ProjectWebBoundsRequest {
+  projectId: string;
+  bounds: WebViewBounds;
+}
+
+export interface ProjectWebDetachRequest {
+  projectId: string;
 }
 
 export interface ProjectRemoveRequest {
@@ -625,6 +791,8 @@ export interface RunRecord {
   exitCode: number;
   outputFiles: string[];
   error?: string;
+  /** The form values used for this run (sanitized by HistoryStore). */
+  inputs?: Record<string, string | number | boolean | string[]>;
 }
 
 export interface ProjectGetHistoryRequest {
@@ -660,6 +828,9 @@ export interface ProjectCheckUpdateResponse {
   ok: boolean;
   hasUpdate?: boolean;
   behindBy?: number;
+  /** False when the check itself failed (offline, missing repo) — the app must
+   * not tell the user they are "up to date" in that case. */
+  checked?: boolean;
   error?: string;
 }
 
@@ -711,4 +882,23 @@ export interface ErrorLogGetResponse {
   logPath: string;
   /** Total count (before any truncation for the response) */
   total: number;
+}
+
+/** Outcome of "Sign in with OpenRouter". Never carries the key. */
+export interface OpenRouterSignInResult {
+  ok: boolean;
+  /** True when the person (or a newer sign-in) stopped it: not an error. */
+  canceled?: boolean;
+  error?: string;
+}
+
+export interface OpenRouterSignInStatus {
+  waiting: boolean;
+}
+
+export interface OpenRouterAuthAPI {
+  /** Opens the browser and resolves once sign-in finishes, is canceled or fails. */
+  start: () => Promise<OpenRouterSignInResult>;
+  cancel: () => Promise<OpenRouterSignInStatus>;
+  status: () => Promise<OpenRouterSignInStatus>;
 }

@@ -1,7 +1,7 @@
 {
   "name": "clui",
-  "version": "1.0.0",
-  "description": "Turn any GitHub CLI tool into a point-and-click GUI",
+  "version": "2.0.0",
+  "description": "Curated local file tools with simple, task-oriented interfaces",
   "author": "Florian Model",
   "private": true,
   "main": "packages/main/dist/index.js",
@@ -9,15 +9,23 @@
     "packages/*"
   ],
   "scripts": {
-    "dev": "npm run build -w packages/shared && npm run build -w packages/main && concurrently -k -n renderer,electron -c cyan,yellow \"npm run dev -w packages/renderer\" \"wait-on http://localhost:5173 && NODE_ENV=development electron .\"",
+    "dev": "node scripts/dev-app-identity.mjs && npm run build -w packages/shared && npm run build -w packages/main && concurrently -k -n renderer,electron -c cyan,yellow \"npm run dev -w packages/renderer\" \"wait-on http://localhost:5173 && NODE_ENV=development electron .\"",
     "build": "npm run build -w packages/shared && npm run build -w packages/renderer && npm run build -w packages/main",
     "package:mac": "npm run build && electron-builder --mac",
+    "package:mac:dir": "npm run build && electron-builder --mac --dir",
+    "package:validate": "node scripts/validate-package.mjs",
     "package:linux": "npm run build && electron-builder --linux",
-    "lint": "eslint \"packages/*/src/**/*.{ts,tsx}\""
+    "lint": "eslint \"packages/*/src/**/*.{ts,tsx}\"",
+    "postinstall": "node scripts/dev-app-identity.mjs"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "concurrently": "^9.1.2",
-    "electron-builder": "^25.1.8",
+    "electron": "^43.1.0",
+    "electron-builder": "^26.15.3",
+    "eslint": "^10.7.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "typescript-eslint": "^8.63.0",
     "wait-on": "^8.0.3"
   },
   "build": {
@@ -27,20 +35,42 @@
       "output": "dist-electron"
     },
     "mac": {
+      "hardenedRuntime": true,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "CLUI uses the microphone so you can describe what you need by voice."
+      },
       "target": [
-        { "target": "dmg", "arch": ["arm64", "x64"] }
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
       ],
       "category": "public.app-category.developer-tools",
       "icon": "build/icon.icns"
     },
     "linux": {
-      "target": ["AppImage", "deb"],
+      "target": [
+        "AppImage",
+        "deb"
+      ],
       "category": "Development"
     },
     "dmg": {
       "contents": [
-        { "x": 410, "y": 150, "type": "link", "path": "/Applications" },
-        { "x": 130, "y": 150, "type": "file" }
+        {
+          "x": 410,
+          "y": 150,
+          "type": "link",
+          "path": "/Applications"
+        },
+        {
+          "x": 130,
+          "y": 150,
+          "type": "file"
+        }
       ]
     },
     "files": [
@@ -55,7 +85,9 @@
       {
         "from": "packages/main/src/analyzer/analyzer-scripts",
         "to": "analyzer-scripts",
-        "filter": ["**/*.py"]
+        "filter": [
+          "**/*.py"
+        ]
       }
     ],
     "asar": true

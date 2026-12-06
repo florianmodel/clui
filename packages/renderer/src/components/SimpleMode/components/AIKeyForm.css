@@ -1,0 +1,20 @@
+.aikey__input { font-size: var(--fs-sm); }
+.aikey__waiting { justify-content: space-between; color: var(--text-muted); font-size: var(--fs-sm); }
+.aikey__done { display: flex; align-items: center; gap: 8px; font-weight: 600; padding: 8px 0; }
+
+.aiset__section { display: flex; flex-direction: column; gap: 12px; }
+.aiset__section + .aiset__section { padding-top: 20px; border-top: 1px solid var(--border); }
+.aiset__status { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.aiset__theme { display: flex; gap: 4px; padding: 3px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-md); width: fit-content; }
+.aiset__theme button {
+  border: none; background: transparent; color: var(--text-muted); font: inherit; font-size: var(--fs-sm);
+  padding: 6px 16px; border-radius: var(--radius-sm); cursor: pointer;
+}
+.aiset__theme button[aria-checked="true"] { background: var(--surface-3); color: var(--text); font-weight: 600; }
+.aiset__theme button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.aiset__body { display: flex; flex-direction: column; gap: 20px; max-height: 70vh; overflow-y: auto; }
+
+.fb__row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.fb__check { display: flex; align-items: flex-start; gap: 8px; font-size: var(--fs-sm); cursor: pointer; }
+.fb__check input { margin-top: 2px; }
+.fb--card { padding: 16px 18px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); }

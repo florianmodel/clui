@@ -1,0 +1,25 @@
+/* Styles for the find / set up / open screens (Discovery, Installing, Compatibility, WebApp). */
+.pf-card { display: flex; align-items: flex-start; gap: 14px; }
+.pf-card__icon { width: 36px; height: 36px; flex-shrink: 0; display: grid; place-items: center; border-radius: var(--radius-md); background: var(--surface-2); color: var(--text-muted); }
+.pf-card__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.pf-card__title { font-size: var(--fs-lg); font-weight: 600; }
+.pf-card__desc { font-size: var(--fs-md); color: var(--text); }
+.pf-card__why { font-size: var(--fs-sm); color: var(--text-muted); }
+.pf-card__action { flex-shrink: 0; align-self: center; }
+.pf-center { display: flex; flex-direction: column; gap: 12px; padding: 40px 0; }
+
+
+.pf-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.pf-step { display: flex; align-items: center; gap: 10px; font-size: var(--fs-md); color: var(--text-faint); }
+.pf-step--active { color: var(--text); font-weight: 600; }
+.pf-step--done { color: var(--text-muted); }
+.pf-step__mark { width: 20px; height: 20px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%; border: 1.5px solid var(--border-strong); }
+.pf-step--done .pf-step__mark { background: var(--text); border-color: var(--text); color: var(--bg); }
+.pf-step--active .pf-step__mark { border-color: var(--text); }
+
+.pf-web { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+.pf-web__bar { height: 48px; flex-shrink: 0; display: flex; align-items: center; gap: 12px; padding: 0 12px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.pf-web__name { flex: 1; font-size: var(--fs-md); font-weight: 600; }
+.pf-web__host { flex: 1; min-height: 1px; position: relative; overflow: hidden; background: var(--bg); }
+.pf-web__msg { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; color: var(--text-muted); font-size: var(--fs-md); text-align: center; }
+.pf-web__msg .ui-notice { text-align: left; max-width: 480px; }

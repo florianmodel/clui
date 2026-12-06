@@ -19,8 +19,23 @@ export function getProjectsDir(): string {
   return path.join(getUserDataDir(), 'projects');
 }
 
+/** App-managed CLI tools downloaded by CLUI (pinned and checksum-verified). */
+export function getToolsDir(): string {
+  return path.join(getUserDataDir(), 'tools');
+}
+
+/** Things CLUI made for the person (pages built from a spoken request). */
+export function getCreationsDir(): string {
+  return path.join(getUserDataDir(), 'creations');
+}
+
 export function getConfigPath(): string {
   return path.join(getUserDataDir(), 'config.json');
+}
+
+/** Local encryption key for secrets on builds that cannot use the Keychain quietly. */
+export function getSecretKeyPath(): string {
+  return path.join(getUserDataDir(), 'secret.key');
 }
 
 export function getFinderRecentsPath(): string {

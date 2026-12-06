@@ -8,6 +8,12 @@ export interface ExecuteOptions {
   outputDir?: string;
   env?: Record<string, string>;
   timeoutMs?: number;
+  /**
+   * Run with no network and no file writes outside these folders (plus the
+   * run's own temp folders and the OS temp dir). Native/macOS only; elsewhere
+   * the run proceeds normally and the result says `sandboxed: false`.
+   */
+  sandbox?: { writableDirs: string[] };
 }
 
 export interface CaptureResult {

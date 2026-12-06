@@ -75,8 +75,8 @@ describe('FolderContextService', () => {
 
     expect(context.kind).toBe('node');
     expect(context.primaryActionId).toBe('node:start:dev');
-    expect(context.actions.map((action) => action.label)).toContain('Build app');
-    expect(context.actions.map((action) => action.label)).toContain('Run checks');
+    expect(context.actions.map((action) => action.label)).toContain('Build the app');
+    expect(context.actions.map((action) => action.label)).toContain('Check the project');
     expect(context.actions.map((action) => action.label)).toContain('Package for Mac');
     expect(recents[0]?.folderPath).toBe(dir);
   });
@@ -140,7 +140,7 @@ describe('FolderContextService', () => {
 
     expect(context.kind).toBe('media-heavy');
     expect(context.actions[0]?.type).toBe('install-project');
-    expect(context.actions[0]?.label).toContain('Install');
+    expect(context.actions[0]?.label).toContain('Set up');
   });
 
   it('opens an installed matching tool for a media-heavy folder', () => {

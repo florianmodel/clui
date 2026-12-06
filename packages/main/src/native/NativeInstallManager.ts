@@ -1,11 +1,15 @@
-import { execFile, spawn } from 'child_process';
+import { execFile, spawn, type ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import type { KnownToolEntry, NativeInstall } from './KnownToolRegistry.js';
 import type { LogCallback } from '../docker/DockerManager.js';
+import { executableSearchPath, resolveExecutable } from '../runtime/SystemPath.js';
 
 const execFileAsync = promisify(execFile);
 
 export type PackageManager = 'brew' | 'apt' | 'pip' | 'npm' | 'cargo';
+
+/** Default ceiling for a single package-manager invocation. */
+const INSTALL_TIMEOUT_MS = 15 * 60_000;
 
 export interface InstallResult {
   ok: boolean;
@@ -28,15 +32,32 @@ export interface Capabilities {
 }
 
 export class NativeInstallManager {
+  /** In-flight install processes keyed by project id, so cancel can reach them. */
+  private activeInstalls = new Map<string, ChildProcess>();
+
+  /** Abort an in-flight install for the given project. Returns true if one was running. */
+  cancel(projectId: string): boolean {
+    const proc = this.activeInstalls.get(projectId);
+    if (!proc) return false;
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      // Already exited.
+    }
+    return true;
+  }
+
   /** Check if a binary is on PATH and optionally capture its version. */
   async isInstalled(binary: string, versionArgs = ['--version']): Promise<BinaryCheck> {
     try {
-      const { stdout } = await execFileAsync('which', [binary], { timeout: 5_000 });
-      const binPath = stdout.trim();
+      const binPath = await this.which(binary);
       if (!binPath) return { installed: false };
 
       try {
-        const { stdout: ver } = await execFileAsync(binary, versionArgs, { timeout: 5_000 });
+        const { stdout: ver } = await execFileAsync(binPath, versionArgs, {
+          timeout: 15_000,
+          env: { ...process.env, PATH: executableSearchPath() },
+        });
         return { installed: true, path: binPath, version: ver.trim().split('\n')[0] };
       } catch {
         return { installed: true, path: binPath };
@@ -70,12 +91,10 @@ export class NativeInstallManager {
   async pickPackageManager(install: NativeInstall): Promise<PackageManager | null> {
     const caps = await this.detectCapabilities();
 
-    // Priority: brew (Mac) > apt (Linux) > pip > npm > cargo
+    // Priority: brew (Mac) > pip > npm > cargo.
+    // apt is deliberately excluded: installing it would require non-interactive
+    // sudo from a GUI context, which either fails or silently root-installs.
     if (install.brew && caps.hasHomebrew) return 'brew';
-    if (install.apt && process.platform === 'linux') {
-      const hasApt = await this.which('apt-get');
-      if (hasApt) return 'apt';
-    }
     if (install.pip && caps.hasPip) return 'pip';
     if (install.npm && caps.hasNpm) return 'npm';
     if (install.cargo && caps.hasCargo) return 'cargo';
@@ -85,11 +104,15 @@ export class NativeInstallManager {
   /**
    * Install a known tool using the best available package manager.
    * Streams install output line-by-line via onLog.
+   *
+   * `projectId` (optional) enables cancellation via cancel().
    */
   async install(
     entry: KnownToolEntry,
     onLog: LogCallback,
+    projectId?: string,
     onProgress?: (pct: number) => void,
+    options: { reinstall?: boolean } = {},
   ): Promise<InstallResult> {
     const pm = await this.pickPackageManager(entry.install);
     if (!pm) {
@@ -99,14 +122,21 @@ export class NativeInstallManager {
       };
     }
 
-    const cmd = await this.buildInstallCommand(pm, entry.install);
-    onLog('system', `Installing via ${pm}: ${cmd.join(' ')}`);
+    const cmd = await this.buildInstallCommand(pm, entry.install, !!options.reinstall);
+    onLog('system', `${options.reinstall ? 'Reinstalling' : 'Installing'} via ${pm}: ${cmd.join(' ')}`);
     onProgress?.(5);
 
     return new Promise((resolve) => {
       const proc = spawn(cmd[0], cmd.slice(1), {
-        env: { ...process.env, HOMEBREW_NO_AUTO_UPDATE: '1' },
+        env: { ...process.env, PATH: executableSearchPath(), HOMEBREW_NO_AUTO_UPDATE: '1' },
       });
+      if (projectId) this.activeInstalls.set(projectId, proc);
+
+      // A hung package-manager invocation must never stall the pipeline forever.
+      const timer = setTimeout(() => {
+        try { proc.kill('SIGTERM'); } catch { /* already gone */ }
+        onLog('system', `[Native] install timed out after ${INSTALL_TIMEOUT_MS / 1000}s`);
+      }, INSTALL_TIMEOUT_MS);
 
       proc.stdout.on('data', (data: Buffer) => {
         for (const line of data.toString().split('\n')) {
@@ -120,6 +150,8 @@ export class NativeInstallManager {
       });
 
       proc.on('close', (code) => {
+        clearTimeout(timer);
+        if (projectId) this.activeInstalls.delete(projectId);
         onProgress?.(95);
         if (code === 0) {
           resolve({ ok: true });
@@ -129,6 +161,8 @@ export class NativeInstallManager {
       });
 
       proc.on('error', (err) => {
+        clearTimeout(timer);
+        if (projectId) this.activeInstalls.delete(projectId);
         resolve({ ok: false, error: err.message });
       });
     });
@@ -140,25 +174,30 @@ export class NativeInstallManager {
     return check.installed ? (check.version ?? 'installed') : null;
   }
 
-  private async buildInstallCommand(pm: PackageManager, install: NativeInstall): Promise<string[]> {
+  private async buildInstallCommand(pm: PackageManager, install: NativeInstall, reinstall = false): Promise<string[]> {
     switch (pm) {
       case 'brew':
-        return ['brew', 'install', install.brew!];
+        // A reinstall relinks the formula against the libraries now on disk,
+        // which is what repairs a tool another install left half-broken.
+        return ['brew', reinstall ? 'reinstall' : 'install', install.brew!];
       case 'apt':
-        return ['sudo', 'apt-get', 'install', '-y', install.apt!];
+        // Non-interactive sudo from a GUI app cannot prompt for a password and
+        // would silently root-install under NOPASSWD — never select apt.
+        throw new Error('apt installs require an interactive terminal and are not supported.');
       case 'pip':
-        return [await this.detectPipBinary(), 'install', '--user', install.pip!];
+        return [await this.detectPipBinary(), 'install', '--user', ...(reinstall ? ['--force-reinstall'] : []), install.pip!];
       case 'npm':
         return ['npm', 'install', '-g', install.npm!];
       case 'cargo':
-        return ['cargo', 'install', install.cargo!];
+        return ['cargo', 'install', ...(reinstall ? ['--force'] : []), install.cargo!];
     }
   }
 
   private async which(binary: string): Promise<string | null> {
+    // Searches app-managed tools first, then the extended system path. A
+    // Finder-launched app's own PATH misses Homebrew, so `which` is not enough.
     try {
-      const { stdout } = await execFileAsync('which', [binary], { timeout: 3_000 });
-      return stdout.trim() || null;
+      return resolveExecutable(binary);
     } catch {
       return null;
     }

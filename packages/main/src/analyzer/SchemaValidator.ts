@@ -1,7 +1,14 @@
-import type { ExecutionConfig, UISchema } from '@gui-bridge/shared';
+import type { ExecutionConfig, NumberScale, UISchema } from '@gui-bridge/shared';
 
 const DANGEROUS_ARGV_OPERATORS = /(?:^|[\s;])(?:rm\s|mv\s|cp\s|sudo\s|curl\s|wget\s|bash\s|sh\s|eval\s|exec\s|dd\s)|[`]|(?<!\{)\$\(|(?:&&|\|\||\bssh\b|\bscp\b)/;
 const DANGEROUS_SHELL_OPERATORS = /(?:^|[\s;])(?:rm\s|mv\s|cp\s|sudo\s|curl\s|wget\s|bash\s|eval\s|exec\s|dd\s|mkfs\s|chmod\s|chown\s)|[`]|(?<!\{)\$\(|(?:&&|\|\||\bssh\b|\bscp\b)/;
+
+/**
+ * Step ids become filesystem path segments (/input/<id>) and shell flag
+ * fragments (--<id>). Restrict them to a conservative charset so a hostile
+ * schema can never traverse paths or break out of quoting.
+ */
+export const STEP_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 export class SchemaValidator {
   /**
@@ -100,14 +107,50 @@ export class SchemaValidator {
         if (!step.id || !step.label || !step.type) {
           throw new Error(`Step missing required fields: ${JSON.stringify(step)}`);
         }
+        if (!STEP_ID_PATTERN.test(step.id)) {
+          throw new Error(`Workflow "${workflow.id}" step "${step.id}": step ids may only contain letters, digits, underscores, and hyphens (max 64 chars)`);
+        }
         if ((step.type === 'dropdown' || step.type === 'radio') &&
             (!step.options || step.options.length === 0)) {
           warnings.push(`Step "${step.id}" is ${step.type} but has no options — users will see an empty dropdown`);
+        }
+        if (step.scale !== undefined) {
+          const clean = sanitizeNumberScale(step);
+          if (clean) step.scale = clean;
+          else {
+            delete step.scale;
+            warnings.push(`Step "${step.id}": scale ignored (needs a number step with min below max)`);
+          }
         }
       }
     }
 
     return warnings;
+  }
+
+  /**
+   * Return the ids of workflows whose execution config contains dangerous shell
+   * constructs. Unlike validate() — which only records warnings — callers use
+   * this to block persistence or require explicit user confirmation before a
+   * run, so prompt-injected commands cannot reach executors unnoticed.
+   */
+  findDangerousWorkflowIds(schema: Pick<UISchema, 'workflows'>): string[] {
+    const dangerous: string[] = [];
+    for (const workflow of schema.workflows) {
+      const execution = workflow.execute;
+      if (!execution) continue;
+      if (typeof execution.shellScript === 'string' && DANGEROUS_SHELL_OPERATORS.test(execution.shellScript)) {
+        dangerous.push(workflow.id);
+        continue;
+      }
+      const argvText = [execution.executable, ...(execution.args ?? []), execution.command]
+        .filter((value): value is string => typeof value === 'string' && value.length > 0)
+        .join(' ');
+      if (argvText && DANGEROUS_ARGV_OPERATORS.test(argvText)) {
+        dangerous.push(workflow.id);
+      }
+    }
+    return dangerous;
   }
 
   private validateExecution(
@@ -171,7 +214,7 @@ export class SchemaValidator {
   }
 
   private extractPlaceholders(execute: ExecutionConfig): string[] {
-    return Array.from(this.executionText(execute).matchAll(/\{(\w+)\}/g), (match) => match[1]);
+    return Array.from(this.executionText(execute).matchAll(/\{(\w+)(?:\.stem)?\}/g), (match) => match[1]);
   }
 
   private repairExecutionPlaceholders(execute: ExecutionConfig, steps: UISchema['workflows'][number]['steps']): ExecutionConfig {
@@ -185,9 +228,9 @@ export class SchemaValidator {
 
     const replaceText = (text: string | undefined): string | undefined => {
       if (!text) return text;
-      return text.replace(/\{(\w+)\}/g, (match, rawId) => {
+      return text.replace(/\{(\w+)(\.stem)?\}/g, (match, rawId, stem = '') => {
         const matches = aliases.get(this.normalizeStepToken(rawId)) ?? [];
-        return matches.length === 1 ? `{${matches[0]}}` : match;
+        return matches.length === 1 ? `{${matches[0]}${stem}}` : match;
       });
     };
 
@@ -202,4 +245,31 @@ export class SchemaValidator {
   private normalizeStepToken(value: string): string {
     return value.toLowerCase().replace(/[^a-z0-9]/g, '');
   }
+}
+
+const SCALE_LABEL_MAX = 40;
+
+/**
+ * Keep only the known, well-typed scale fields. Labels are short plain text;
+ * anything else (wrong types, missing or inverted bounds) drops the scale.
+ */
+export function sanitizeNumberScale(step: { type: string; min?: number; max?: number; scale?: unknown }): NumberScale | null {
+  const raw = step.scale;
+  if (step.type !== 'number' || !raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (typeof step.min !== 'number' || typeof step.max !== 'number' ||
+      !Number.isFinite(step.min) || !Number.isFinite(step.max) || step.min >= step.max) return null;
+  const input = raw as Record<string, unknown>;
+  const label = (value: unknown): string | undefined => {
+    if (typeof value !== 'string') return undefined;
+    const text = value.replace(/[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '').trim();
+    return text ? Array.from(text).slice(0, SCALE_LABEL_MAX).join('') : undefined;
+  };
+  const scale: NumberScale = {};
+  if (input.percent === true) scale.percent = true;
+  if (input.reversed === true) scale.reversed = true;
+  const low = label(input.lowLabel);
+  const high = label(input.highLabel);
+  if (low) scale.lowLabel = low;
+  if (high) scale.highLabel = high;
+  return scale;
 }

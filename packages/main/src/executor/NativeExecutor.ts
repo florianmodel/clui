@@ -3,8 +3,23 @@ import * as path from 'path';
 import * as os from 'os';
 import { spawn } from 'child_process';
 import type { InputBinding, ResolvedExecution } from '@gui-bridge/shared';
+import { assertSafeBindingIds } from './binding-guard.js';
+import { executableSearchPath } from '../runtime/SystemPath.js';
 import type { ExecutionResult, LogCallback } from '../docker/DockerManager.js';
 import type { IExecutor, ExecuteOptions, CaptureResult } from './IExecutor.js';
+import { deliverOutputs, listFiles } from './output-delivery.js';
+import { SANDBOX_EXEC, buildSandboxProfile, sandboxAvailable } from './sandbox-profile.js';
+
+function executionEnvironment(extra?: Record<string, string>): NodeJS.ProcessEnv {
+  const allowed = ['HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'SHELL'];
+  return {
+    ...Object.fromEntries(allowed.flatMap((key) => process.env[key] ? [[key, process.env[key]]] : [])),
+    // App-managed tools first, then the inherited PATH plus the usual
+    // package-manager locations a Finder-launched app does not receive.
+    PATH: executableSearchPath(),
+    ...(extra ?? {}),
+  };
+}
 
 /**
  * Executor strategy that runs commands directly on the host OS.
@@ -18,6 +33,7 @@ export class NativeExecutor implements IExecutor {
   readonly name = 'Native';
 
   private activeProcess: ReturnType<typeof spawn> | null = null;
+  private readonly maxCapturedBytes = 10 * 1024 * 1024;
 
   async run(
     execution: ResolvedExecution,
@@ -25,11 +41,13 @@ export class NativeExecutor implements IExecutor {
     onLog: LogCallback,
   ): Promise<ExecutionResult> {
     const { inputBindings = [], outputDir, env, timeoutMs = 5 * 60 * 1000 } = opts;
+    assertSafeBindingIds(inputBindings);
 
     const fileBindings = inputBindings.filter((binding) => binding.type === 'file_input');
     const tempInputDir = fileBindings.length > 0 ? fs.mkdtempSync(path.join(os.tmpdir(), 'clui-input-')) : null;
-    const tempOutputDir = outputDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'clui-output-'));
-    const ownedOutput = !outputDir;
+    // The tool always writes into a private, empty folder. Afterwards only its
+    // new files are copied to the folder the person chose (never overwriting).
+    const tempOutputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clui-output-'));
 
     try {
       // Copy file_input steps into a temp /input tree with per-step subdirectories.
@@ -50,17 +68,22 @@ export class NativeExecutor implements IExecutor {
 
       onLog('system', `[Native] ${preview}`);
 
-      const result = await this.spawnExecution(rewritten, { env, timeoutMs }, onLog);
+      const sandboxed = opts.sandbox !== undefined && sandboxAvailable();
+      const sandboxProfile = sandboxed
+        ? buildSandboxProfile([
+            ...(opts.sandbox?.writableDirs ?? []),
+            tempOutputDir,
+            ...(tempInputDir ? [tempInputDir] : []),
+          ])
+        : undefined;
+      const result = await this.spawnExecution(rewritten, { env, timeoutMs, sandboxProfile }, onLog);
 
-      const outputFiles: string[] = [];
-      if (fs.existsSync(tempOutputDir)) {
-        try {
-          for (const entry of fs.readdirSync(tempOutputDir)) {
-            outputFiles.push(path.join(tempOutputDir, entry));
-          }
-        } catch {
-          // Permissions issue or race with cleanup — return empty list rather than crash
-        }
+      let outputFiles: string[] = [];
+      try {
+        outputFiles = listFiles(tempOutputDir);
+        if (outputDir) outputFiles = deliverOutputs(outputFiles, outputDir);
+      } catch (error: unknown) {
+        onLog('system', `[Native] Could not collect the result: ${error instanceof Error ? error.message : String(error)}`);
       }
 
       return {
@@ -69,17 +92,18 @@ export class NativeExecutor implements IExecutor {
         stdout: result.stdout,
         stderr: result.stderr,
         error: result.exitCode !== 0 ? result.stderr || `Exited with code ${result.exitCode}` : undefined,
+        ...(opts.sandbox ? { sandboxed } : {}),
       };
     } finally {
       if (tempInputDir) fs.rmSync(tempInputDir, { recursive: true, force: true });
-      // Output dir: only clean up if we created it (caller didn't provide one)
-      if (ownedOutput) fs.rmSync(tempOutputDir, { recursive: true, force: true });
+      // Without a chosen folder the private output folder is kept so the
+      // renderer can open the generated files from there.
+      if (outputDir) fs.rmSync(tempOutputDir, { recursive: true, force: true });
     }
   }
 
   async capture(command: string[], timeoutMs = 15_000): Promise<CaptureResult> {
-    const cmd = command.join(' ');
-    return this.spawnCommand(cmd, { timeoutMs }, () => {});
+    return this.spawnCommand(command, { timeoutMs }, () => {});
   }
 
   async cancel(): Promise<void> {
@@ -90,28 +114,36 @@ export class NativeExecutor implements IExecutor {
   }
 
   private spawnCommand(
-    cmd: string,
+    command: string[],
     opts: { env?: Record<string, string>; timeoutMs: number },
     onLog: LogCallback,
   ): Promise<CaptureResult> {
     return new Promise((resolve) => {
-      const proc = spawn('sh', ['-c', cmd], {
-        env: { ...process.env, ...(opts.env ?? {}) },
+      const [executable, ...args] = command;
+      if (!executable) {
+        resolve({ exitCode: -1, stdout: '', stderr: 'No command provided' });
+        return;
+      }
+
+      const proc = spawn(executable, args, {
+        env: executionEnvironment(opts.env),
       });
       this.activeProcess = proc;
 
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
+      let stdoutBytes = 0;
+      let stderrBytes = 0;
 
       proc.stdout.on('data', (chunk: Buffer) => {
-        stdoutChunks.push(chunk);
+        stdoutBytes = this.pushBounded(stdoutChunks, stdoutBytes, chunk);
         for (const line of chunk.toString().split('\n')) {
           if (line.trim()) onLog('stdout', line);
         }
       });
 
       proc.stderr.on('data', (chunk: Buffer) => {
-        stderrChunks.push(chunk);
+        stderrBytes = this.pushBounded(stderrChunks, stderrBytes, chunk);
         for (const line of chunk.toString().split('\n')) {
           if (line.trim()) onLog('stderr', line);
         }
@@ -172,10 +204,25 @@ export class NativeExecutor implements IExecutor {
       return rewritten;
     };
 
+    // In shell mode the script was single-quote-escaped at resolve time, so
+    // substituted host paths sit inside '…' spans. A raw path containing a
+    // quote (e.g. /Users/O'Brien/…) would terminate quoting and execute the
+    // remainder as shell code. Escape embedded quotes so they stay literal.
+    const escapeForShellSpan = (value: string): string => value.replace(/'/g, `'\\''`);
+
+    const rewriteValueEscaped = (value: string): string => {
+      let rewritten = value;
+      for (const [needle, replacement] of replacements) {
+        rewritten = rewritten.replaceAll(needle, escapeForShellSpan(replacement));
+      }
+      rewritten = rewritten.replace(/\/output\b/g, escapeForShellSpan(outputDir));
+      return rewritten;
+    };
+
     if (execution.mode === 'shell') {
       return {
         ...execution,
-        shellScript: execution.shellScript ? rewriteValue(execution.shellScript) : execution.shellScript,
+        shellScript: execution.shellScript ? rewriteValueEscaped(execution.shellScript) : execution.shellScript,
       };
     }
 
@@ -188,32 +235,33 @@ export class NativeExecutor implements IExecutor {
 
   private spawnExecution(
     execution: ResolvedExecution,
-    opts: { env?: Record<string, string>; timeoutMs: number },
+    opts: { env?: Record<string, string>; timeoutMs: number; sandboxProfile?: string },
     onLog: LogCallback,
   ): Promise<CaptureResult> {
     return new Promise((resolve) => {
-      const proc = execution.mode === 'shell'
-        ? spawn('sh', ['-lc', execution.shellScript ?? ''], {
-            env: { ...process.env, ...(opts.env ?? {}) },
-          })
-        : spawn(execution.executable ?? '', execution.args ?? [], {
-            env: { ...process.env, ...(opts.env ?? {}) },
-          });
+      const [file, args] = execution.mode === 'shell'
+        ? ['sh', ['-lc', execution.shellScript ?? '']] as const
+        : [execution.executable ?? '', execution.args ?? []] as const;
+      const proc = opts.sandboxProfile
+        ? spawn(SANDBOX_EXEC, ['-p', opts.sandboxProfile, file, ...args], { env: executionEnvironment(opts.env) })
+        : spawn(file, [...args], { env: executionEnvironment(opts.env) });
 
       this.activeProcess = proc;
 
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
+      let stdoutBytes = 0;
+      let stderrBytes = 0;
 
       proc.stdout.on('data', (chunk: Buffer) => {
-        stdoutChunks.push(chunk);
+        stdoutBytes = this.pushBounded(stdoutChunks, stdoutBytes, chunk);
         for (const line of chunk.toString().split('\n')) {
           if (line.trim()) onLog('stdout', line);
         }
       });
 
       proc.stderr.on('data', (chunk: Buffer) => {
-        stderrChunks.push(chunk);
+        stderrBytes = this.pushBounded(stderrChunks, stderrBytes, chunk);
         for (const line of chunk.toString().split('\n')) {
           if (line.trim()) onLog('stderr', line);
         }
@@ -242,4 +290,18 @@ export class NativeExecutor implements IExecutor {
       });
     });
   }
+
+  private pushBounded(chunks: Buffer[], currentBytes: number, chunk: Buffer): number {
+    if (currentBytes >= this.maxCapturedBytes) return currentBytes;
+
+    const remaining = this.maxCapturedBytes - currentBytes;
+    if (chunk.length <= remaining) {
+      chunks.push(chunk);
+      return currentBytes + chunk.length;
+    }
+
+    chunks.push(chunk.subarray(0, remaining));
+    return this.maxCapturedBytes;
+  }
+
 }

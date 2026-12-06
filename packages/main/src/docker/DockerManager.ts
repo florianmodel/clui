@@ -31,6 +31,8 @@ export interface ExecutionResult {
   /** Full stderr from the container (all chunks joined) */
   stderr: string;
   error?: string;
+  /** Set when a sandbox was requested: whether it was actually applied. */
+  sandboxed?: boolean;
 }
 
 export type LogCallback = (stream: 'stdout' | 'stderr' | 'system', line: string) => void;
@@ -38,6 +40,7 @@ export type LogCallback = (stream: 'stdout' | 'stderr' | 'system', line: string)
 export class DockerManager {
   private docker: Dockerode;
   private activeContainer: Dockerode.Container | null = null;
+  private readonly maxCapturedBytes = 10 * 1024 * 1024;
 
   constructor() {
     // On macOS with Docker Desktop, the socket lives at the default path.
@@ -54,16 +57,21 @@ export class DockerManager {
   // ── Health ─────────────────────────────────────────────────────────────
 
   async checkHealth(): Promise<{ ok: boolean; version?: string; error?: string }> {
+    // 5-second timeout prevents UI freeze when the Docker socket exists but the
+    // daemon hangs. The timer is always cleared so no dangling probes pile up
+    // when the health monitor polls every few seconds.
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      // 5-second timeout prevents UI freeze when the Docker socket exists but the daemon hangs.
-      const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Docker health check timed out after 5s')), 5_000),
-      );
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Docker health check timed out after 5s')), 5_000);
+      });
       const info = await Promise.race([this.docker.version(), timeoutPromise]);
       return { ok: true, version: info.Version };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return { ok: false, error: msg };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -194,6 +202,7 @@ export class DockerManager {
           NetworkMode: network,
           Memory: 2 * 1024 * 1024 * 1024,  // 2 GB
           NanoCpus: 2 * 1e9,               // 2 CPUs
+          PidsLimit: 128,                  // blunt fork bombs inside the container
           AutoRemove: true,
         },
         AttachStdout: true,
@@ -215,13 +224,16 @@ export class DockerManager {
     // demuxStream splits the Docker multiplexed stream into stdout/stderr
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    const pushBounded = this.pushBounded.bind(this);
 
     container.modem.demuxStream(
       logStream,
       // stdout writable
       {
         write(chunk: Buffer) {
-          stdoutChunks.push(chunk);
+          stdoutBytes = pushBounded(stdoutChunks, stdoutBytes, chunk);
           const text = chunk.toString('utf8');
           for (const line of text.split('\n')) {
             if (line.trim()) onLog('stdout', line);
@@ -233,7 +245,7 @@ export class DockerManager {
       // stderr writable
       {
         write(chunk: Buffer) {
-          stderrChunks.push(chunk);
+          stderrBytes = pushBounded(stderrChunks, stderrBytes, chunk);
           const text = chunk.toString('utf8');
           for (const line of text.split('\n')) {
             if (line.trim()) onLog('stderr', line);
@@ -244,41 +256,48 @@ export class DockerManager {
       } as unknown as NodeJS.WritableStream,
     );
 
-    this.activeContainer = container;
-    await container.start();
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      this.activeContainer = container;
+      await container.start();
 
-    // Set up timeout killer
-    const killTimer = setTimeout(async () => {
-      onLog('system', `Timeout after ${timeout / 1000}s — killing container.`);
-      await container.stop({ t: 0 }).catch(() => {});
-    }, timeout);
+      // Set up timeout killer
+      killTimer = setTimeout(async () => {
+        onLog('system', `Timeout after ${timeout / 1000}s — killing container.`);
+        await container.stop({ t: 0 }).catch(() => {});
+      }, timeout);
 
-    // Wait for container to finish
-    const statusResult = await container.wait();
-    clearTimeout(killTimer);
-    this.activeContainer = null;
+      // Wait for container to finish
+      const statusResult = await container.wait();
 
-    const exitCode: number = (statusResult as { StatusCode: number }).StatusCode;
-    onLog('system', `Container exited with code ${exitCode}.`);
+      const exitCode: number = (statusResult as { StatusCode: number }).StatusCode;
+      onLog('system', `Container exited with code ${exitCode}.`);
 
-    // Collect output files
-    const outputFiles: string[] = [];
-    if (outputDir && fs.existsSync(outputDir)) {
-      const entries = fs.readdirSync(outputDir);
-      for (const entry of entries) {
-        outputFiles.push(path.join(outputDir, entry));
-      }
+      const outputFiles = outputDir && fs.existsSync(outputDir)
+        ? this.collectFiles(outputDir)
+        : [];
+
+      return {
+        exitCode,
+        outputFiles,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+      };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      onLog('system', `Container run failed: ${msg}`);
+      return {
+        exitCode: -1,
+        outputFiles: [],
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8') || msg,
+        error: msg,
+      };
+    } finally {
+      if (killTimer) clearTimeout(killTimer);
+      if (this.activeContainer === container) this.activeContainer = null;
+      await container.remove({ force: true }).catch(() => {});
     }
-
-    // Remove container
-    await container.remove({ force: true }).catch(() => {});
-
-    return {
-      exitCode,
-      outputFiles,
-      stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-      stderr: Buffer.concat(stderrChunks).toString('utf8'),
-    };
   }
 
   // ── Temp directory helpers ─────────────────────────────────────────────
@@ -293,5 +312,31 @@ export class DockerManager {
     } catch {
       // ignore cleanup errors
     }
+  }
+
+  private pushBounded(chunks: Buffer[], currentBytes: number, chunk: Buffer): number {
+    if (currentBytes >= this.maxCapturedBytes) return currentBytes;
+
+    const remaining = this.maxCapturedBytes - currentBytes;
+    if (chunk.length <= remaining) {
+      chunks.push(chunk);
+      return currentBytes + chunk.length;
+    }
+
+    chunks.push(chunk.subarray(0, remaining));
+    return this.maxCapturedBytes;
+  }
+
+  private collectFiles(dir: string): string[] {
+    const files: string[] = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        files.push(...this.collectFiles(fullPath));
+      } else if (entry.isFile()) {
+        files.push(fullPath);
+      }
+    }
+    return files;
   }
 }

@@ -8,6 +8,11 @@ export interface FolderActionRunnerCallbacks {
 
 const LOCAL_URL_RE = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/[^\s"'`)]*)?/gi;
 
+function folderActionEnvironment(): NodeJS.ProcessEnv {
+  const allowed = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'SHELL'];
+  return Object.fromEntries(allowed.flatMap((key) => process.env[key] ? [[key, process.env[key]]] : []));
+}
+
 export class FolderActionRunner {
   private activeProcess: ChildProcess | null = null;
   private canceled = false;
@@ -21,7 +26,7 @@ export class FolderActionRunner {
 
     const proc = spawn('sh', ['-lc', command], {
       cwd,
-      env: process.env,
+      env: folderActionEnvironment(),
       detached: process.platform !== 'win32',
     });
     this.activeProcess = proc;

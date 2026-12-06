@@ -286,9 +286,11 @@ export class ErrorLogger {
 
   private flush(records: ErrorRecord[]): void {
     try {
-      fs.mkdirSync(path.dirname(this.logPath), { recursive: true });
+      // Records contain resolved command lines (which can include user-supplied
+      // argument values) — keep the file owner-only.
+      fs.mkdirSync(path.dirname(this.logPath), { recursive: true, mode: 0o700 });
       const content = records.map((r) => JSON.stringify(r)).join('\n') + (records.length > 0 ? '\n' : '');
-      fs.writeFileSync(this.logPath, content, 'utf8');
+      fs.writeFileSync(this.logPath, content, { encoding: 'utf8', mode: 0o600 });
     } catch {
       // best-effort — never crash the app because of logging
     }
