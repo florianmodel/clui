@@ -23,6 +23,25 @@ export function setManagedBinDirProvider(provider: () => string[]): void {
   managedBinDirs = provider;
 }
 
+let managedToolRoots: () => string[] = () => [];
+
+/**
+ * Register the folders that hold app-managed tools and runtimes (the whole
+ * tools folder). Sealed runs may read them: a managed tool's launcher, its
+ * runtime and its packages all live there.
+ */
+export function setManagedToolRootProvider(provider: () => string[]): void {
+  managedToolRoots = provider;
+}
+
+export function managedToolReadRoots(): string[] {
+  try {
+    return managedToolRoots();
+  } catch {
+    return [];
+  }
+}
+
 function safeManagedBinDirs(): string[] {
   try {
     return managedBinDirs();

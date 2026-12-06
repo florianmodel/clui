@@ -4,15 +4,18 @@ import { MAX_TOOL_DOWNLOAD_BYTES } from './ToolArchive.js';
 
 type FetchLike = typeof fetch;
 
-/** GitHub release downloads redirect to these asset hosts; nothing else is followed. */
-const DOWNLOAD_HOSTS = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
+/**
+ * GitHub release downloads redirect to these asset hosts; Node.js runtimes come
+ * from nodejs.org. Nothing else is followed.
+ */
+const DOWNLOAD_HOSTS = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'nodejs.org']);
 const MAX_REDIRECTS = 5;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 
 function assertAllowedUrl(url: string): void {
   const parsed = new URL(url);
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || !DOWNLOAD_HOSTS.has(parsed.hostname)) {
-    throw new Error('Tool download was redirected outside the allowed GitHub hosts');
+    throw new Error('Tool download was redirected outside the allowed download hosts');
   }
 }
 

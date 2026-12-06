@@ -25,7 +25,7 @@ export function escapeSandboxString(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
-function resolveReal(dir: string): string {
+export function resolveReal(dir: string): string {
   const absolute = path.resolve(dir);
   try {
     return fs.realpathSync(absolute);
@@ -35,25 +35,114 @@ function resolveReal(dir: string): string {
 }
 
 /**
- * Seatbelt profile: everything allowed except network and file writes; writes
- * are allowed only below the given folders (plus a few harmless device files).
- * A sandboxed command must not get another app to act for it outside the
- * sandbox: LaunchServices (`open`) is denied, and so is starting the scripting
- * tools that send Apple Events (`appleevent-send` alone does not stop them on
- * current macOS). Later rules win, so the allow-writes rule must come after the deny.
+ * What every sealed run may read besides its own folders: the operating
+ * system, system-wide libraries and apps, and system-wide package managers
+ * (Homebrew lives under /opt or /usr/local). Real paths: Seatbelt matches the
+ * resolved path, and /etc, /var and /tmp are symlinks into /private on macOS.
+ * The person's home folder, other users' folders, and external volumes are
+ * not on this list.
  */
-export function buildSandboxProfile(writableDirs: string[]): string {
-  const unique = [...new Set(writableDirs.filter(Boolean).map(resolveReal))];
-  const subpaths = unique.map((dir) => `(subpath "${escapeSandboxString(dir)}")`).join(' ');
+export const SYSTEM_READ_ROOTS: readonly string[] = [
+  '/System',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/Library',
+  '/Applications',
+  '/opt',
+  '/nix',
+  '/dev',
+  '/private/etc',
+  '/private/var/db/timezone',
+  '/private/var/select',
+  '/private/var/run/resolv.conf',
+];
+
+/**
+ * Folder names package managers keep a tool's code in, next to its `bin`
+ * folder (Homebrew-style `lib`/`share`, nvm's `lib/node_modules`, pip's
+ * `lib/python…`, Volta's `tools`, asdf's `installs`, pipx's `pipx`). Only these
+ * siblings are opened, never the whole parent: `~/.cargo/bin` must not make
+ * `~/.cargo/credentials.toml` readable.
+ */
+const PREFIX_CODE_DIRS = ['lib', 'lib64', 'libexec', 'share', 'tools', 'installs', 'pipx'];
+const BIN_DIR_NAMES = new Set(['bin', 'sbin', 'shims']);
+
+function isInsideOrSame(child: string, parent: string): boolean {
+  if (parent === '/') return true;
+  return child === parent || child.startsWith(parent + path.sep);
+}
+
+export function isSystemPath(dir: string): boolean {
+  const real = resolveReal(dir);
+  return real === '/' || SYSTEM_READ_ROOTS.some((root) => isInsideOrSame(real, root));
+}
+
+/**
+ * Readable folders for tools that live outside the system roots: for each
+ * folder on the run's PATH (and any other executable location), that folder
+ * itself plus its package manager's code folders. Never the home folder
+ * itself or anything above it.
+ */
+export function toolReadRoots(binDirs: string[], home: string): string[] {
+  const realHome = resolveReal(home);
+  const roots = new Set<string>();
+  for (const dir of binDirs) {
+    if (!dir || !path.isAbsolute(dir)) continue;
+    const real = resolveReal(dir);
+    if (isSystemPath(real) || isInsideOrSame(realHome, real)) continue;
+    roots.add(real);
+    if (!BIN_DIR_NAMES.has(path.basename(real))) continue;
+    const prefix = path.dirname(real);
+    if (prefix === '/' || isInsideOrSame(realHome, prefix)) continue;
+    for (const name of PREFIX_CODE_DIRS) roots.add(path.join(prefix, name));
+  }
+  return [...roots];
+}
+
+export interface SandboxPolicy {
+  /** Folders (or single files) the run may read, besides the system roots. */
+  readableDirs: string[];
+  /** Folders the run may write to. They are readable too. */
+  writableDirs: string[];
+  /** Outgoing and incoming network access. Off unless the job says it needs it. */
+  network: boolean;
+}
+
+function subpaths(dirs: string[]): string {
+  return dirs.map((dir) => `(subpath "${escapeSandboxString(dir)}")`).join(' ');
+}
+
+/**
+ * Seatbelt profile for a sealed run. Everything else is allowed, but:
+ *   - no network, unless `network` is set;
+ *   - no getting another app to act outside the sandbox: LaunchServices
+ *     (`open`) is denied, and so is starting the scripting tools that send
+ *     Apple Events (`appleevent-send` alone does not stop them on current macOS);
+ *   - file contents are readable only from the system roots, the given
+ *     readable folders, and the writable folders (names and sizes of other
+ *     files stay visible: path lookups need them);
+ *   - writes go only to the writable folders (plus a few harmless devices).
+ * Later rules win, so each allow comes after its deny.
+ */
+export function buildSandboxProfile(policy: SandboxPolicy): string {
+  const writable = [...new Set(policy.writableDirs.filter(Boolean).map(resolveReal))];
+  const readable = [...new Set([...SYSTEM_READ_ROOTS, ...policy.readableDirs.filter(Boolean).map(resolveReal), ...writable])];
   return [
     '(version 1)',
     '(allow default)',
-    '(deny network*)',
+    policy.network ? '' : '(deny network*)',
     '(deny appleevent-send)',
     '(deny lsopen)',
     `(deny process-exec ${SCRIPTING_TOOLS.map((tool) => `(literal "${tool}")`).join(' ')})`,
+    '(deny file-read*)',
+    '(allow file-read-metadata)',
+    `(allow file-read* (literal "/") ${subpaths(readable)})`,
     '(deny file-write*)',
-    '(allow file-write* (literal "/dev/null") (literal "/dev/dtracehelper") (literal "/dev/tty") (regex #"^/dev/fd/"))',
-    unique.length > 0 ? `(allow file-write* ${subpaths})` : '',
+    '(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper") (literal "/dev/tty") (regex #"^/dev/fd/"))',
+    writable.length > 0 ? `(allow file-write* ${subpaths(writable)})` : '',
+    // Apple's developer-tool shims (/usr/bin/python3, git, …) keep a lookup
+    // cache in the per-user temp folder; only that file pattern is allowed.
+    '(allow file-read* file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db"))',
   ].filter(Boolean).join('\n');
 }

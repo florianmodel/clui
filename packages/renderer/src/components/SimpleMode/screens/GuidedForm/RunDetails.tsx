@@ -52,6 +52,7 @@ export function RunDetails({ workflow, values, dockerImage, dockerfilePath, proj
           <pre className="ui-mono gf-details__cmd">{preview.command}</pre>
           {(preview.reads?.length ?? 0) > 0 && <div className="gf-details__line">Reads: {preview.reads!.join(', ')}</div>}
           {(preview.writes?.length ?? 0) > 0 && <div className="gf-details__line">Saves to: {preview.writes!.join(', ')}</div>}
+          {preview.network && <div className="gf-details__line">This job can use the internet while it runs.</div>}
           {preview.needsConfirm && <div className="gf-details__line">This uses powerful commands, so CLUI asks once more before it runs.</div>}
         </div>
       )}

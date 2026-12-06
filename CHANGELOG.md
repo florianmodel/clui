@@ -4,6 +4,13 @@
 
 Removed Transcribe, Windows export and GitHub source builds to keep CLUI focused on local file jobs.
 
+### Sealed runs
+
+- **Every native run is sealed on macOS**, not only setup test runs. A job can read only the files you chose (through private copies; chosen folders are read in place, but never written), its tool's own folders, and system folders. It writes only into its own private folder; CLUI then copies the new files to the folder you picked, never overwriting. It runs with a private home and temp folder, so tools cannot read or change anything else in your home folder.
+- **No internet unless the job needs it.** A job may use the network only when its saved definition says so (`"network": true` in its `execute` block; the AI sets it for jobs that download or upload). Jobs saved before this change count as needing the internet when they ask for a web address. The setting is read from the saved job in the main process: a run request, an automatic repair, or a saved fix can never switch it on. **Details** under a job's button says when a job can use the internet.
+- Where the macOS sandbox is unavailable (Linux, Windows), runs behave as before.
+- Known limits: tools installed with `pip install --user` may not find their packages in a sealed run, because the run's home folder is private. CLUI's own downloads, uv-installed Python tools, Node tools, and Homebrew tools are not affected. Docker runs are unchanged (always without network).
+
 ### Review fixes before merging
 
 - The setup test sandbox can no longer get other apps to act for it: `open` and the Apple Events scripting tools are blocked, and sandboxed runs may no longer write anywhere in the shared temp folder.
@@ -37,6 +44,7 @@ Removed Transcribe, Windows export and GitHub source builds to keep CLUI focused
 
 - **App-managed tools.** CLUI now downloads yt-dlp, pandoc, and ripgrep itself into `<userData>/tools/` on macOS (arm64, x64) and Linux x64. Every download is pinned to an exact URL, size, and SHA-256; redirects are restricted to GitHub's asset hosts; archives are never unpacked to disk (only the one binary is extracted, in memory); and a file is installed only after the checksum and a Mach-O/ELF check pass.
 - **Python tools without Python.** VisiData is installed through a pinned `uv` that CLUI downloads itself. uv fetches its own Python and keeps everything under `<userData>/tools/_uv`; nothing is installed into the system Python or the home directory. The package version is pinned; its dependencies are resolved at install time.
+- **Node tools without Node.** CLUI downloads a pinned Node.js (26.14.0 LTS, official nodejs.org builds; size and SHA-256 from the release's signed `SHASUMS256.txt`) and installs Node-based tools with its npm into `<userData>/tools/_node`, at an exact version. npm runs with a private home, CLUI's own empty npm config files, an allowlisted environment, and lifecycle scripts off (`--ignore-scripts`), so installing never runs code from the package; only pure-JavaScript tools are added. The first one is **SVGO** (optimize SVG files): it works entirely on local files, needs no network, and has no native add-ons. Only `node` and npm are taken out of the Node.js archive, in memory, with every path checked before anything is written. The package version is pinned; its dependencies are resolved at install time.
 - **Native-first installs.** Known tools now use an already-installed binary, then CLUI's own download, then Homebrew/pip/npm/cargo, and only then Docker. Community-template installs follow the same order instead of always building an image. A canceled download stops the install rather than falling through to another route.
 - **Tool lookup.** Native runs, CLI analysis, and install checks search the managed tools folder and the extended system path (Homebrew and version-manager locations), so tools are found when the app is launched from Finder.
 - The setup screen no longer requires Docker or a package manager on platforms where managed tools are available.

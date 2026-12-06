@@ -30,6 +30,22 @@ describe('applyFixedJob', () => {
     expect(job.steps).toHaveLength(1);
   });
 
+  it('never lets a fix switch on internet access', () => {
+    const result = applyFixedJob(stored(), 'convert', { executable: 'tool', args: ['{input}'], outputDir: '/output', network: true }, validator);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.schema.workflows[0].execute.network).toBeUndefined();
+  });
+
+  it('keeps the stored internet setting when a fix leaves it out', () => {
+    const base = stored();
+    base.workflows[0].execute.network = true;
+    const result = applyFixedJob(base, 'convert', { executable: 'tool', args: ['{input}'], outputDir: '/output', network: false }, validator);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.schema.workflows[0].execute.network).toBe(true);
+  });
+
   it('rejects a job id that is not in the project', () => {
     const result = applyFixedJob(stored(), 'new-job', { executable: 'tool', args: [], outputDir: '/output' }, validator);
     expect(result).toEqual({ ok: false, error: 'That job is not part of this tool.' });

@@ -261,6 +261,8 @@ export interface ExecPreviewResponse {
   writes?: string[];
   /** True for powerful shell commands, which still ask in a separate confirmation. */
   needsConfirm?: boolean;
+  /** True when the saved job may use the internet while it runs. */
+  network?: boolean;
   error?: string;
 }
 

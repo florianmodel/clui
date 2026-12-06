@@ -4,11 +4,11 @@ import * as os from 'os';
 import { spawn } from 'child_process';
 import type { InputBinding, ResolvedExecution } from '@gui-bridge/shared';
 import { assertSafeBindingIds } from './binding-guard.js';
-import { executableSearchPath } from '../runtime/SystemPath.js';
+import { executableSearchPath, managedToolReadRoots, resolveExecutable } from '../runtime/SystemPath.js';
 import type { ExecutionResult, LogCallback } from '../docker/DockerManager.js';
 import type { IExecutor, ExecuteOptions, CaptureResult } from './IExecutor.js';
 import { deliverOutputs, listFiles } from './output-delivery.js';
-import { SANDBOX_EXEC, buildSandboxProfile, sandboxAvailable } from './sandbox-profile.js';
+import { SANDBOX_EXEC, buildSandboxProfile, resolveReal, sandboxAvailable, toolReadRoots } from './sandbox-profile.js';
 
 function executionEnvironment(extra?: Record<string, string>): NodeJS.ProcessEnv {
   const allowed = ['HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'SHELL'];
@@ -19,6 +19,21 @@ function executionEnvironment(extra?: Record<string, string>): NodeJS.ProcessEnv
     PATH: executableSearchPath(),
     ...(extra ?? {}),
   };
+}
+
+/**
+ * Where the run's own executable really lives (symlinks resolved), so a tool
+ * installed outside PATH's usual folders can still load its own code inside
+ * the sandbox. Shell runs rely on PATH alone.
+ */
+function executableLocations(execution: ResolvedExecution): string[] {
+  if (execution.mode === 'shell' || !execution.executable) return [];
+  try {
+    const found = execution.executable.includes('/') ? execution.executable : resolveExecutable(execution.executable);
+    return [path.dirname(found), path.dirname(resolveReal(found))];
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -48,6 +63,7 @@ export class NativeExecutor implements IExecutor {
     // The tool always writes into a private, empty folder. Afterwards only its
     // new files are copied to the folder the person chose (never overwriting).
     const tempOutputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clui-output-'));
+    let scratchDir: string | null = null;
 
     try {
       // Copy file_input steps into a temp /input tree with per-step subdirectories.
@@ -68,15 +84,44 @@ export class NativeExecutor implements IExecutor {
 
       onLog('system', `[Native] ${preview}`);
 
-      const sandboxed = opts.sandbox !== undefined && sandboxAvailable();
-      const sandboxProfile = sandboxed
-        ? buildSandboxProfile([
+      const sandboxed = sandboxAvailable();
+      let sandboxProfile: string | undefined;
+      let runEnv = env;
+      let cwd: string | undefined;
+      if (sandboxed) {
+        // Private HOME, temp and working folder: the sandbox denies writes
+        // (and reads) under the real home, and tools often keep caches there.
+        scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clui-run-'));
+        const home = path.join(scratchDir, 'home');
+        for (const dir of ['cache', 'config', 'tmp']) fs.mkdirSync(path.join(home, dir), { recursive: true });
+        runEnv = {
+          HOME: home,
+          TMPDIR: path.join(home, 'tmp'),
+          XDG_CACHE_HOME: path.join(home, 'cache'),
+          XDG_CONFIG_HOME: path.join(home, 'config'),
+          ...(env ?? {}),
+        };
+        cwd = home;
+        const network = opts.allowNetwork === true;
+        sandboxProfile = buildSandboxProfile({
+          readableDirs: [
+            ...inputBindings.filter((binding) => binding.type === 'directory_input').flatMap((binding) => binding.sourcePaths),
+            ...managedToolReadRoots(),
+            ...toolReadRoots([...executableSearchPath().split(path.delimiter), ...executableLocations(rewritten)], os.homedir()),
+          ],
+          writableDirs: [
             ...(opts.sandbox?.writableDirs ?? []),
             tempOutputDir,
+            scratchDir,
             ...(tempInputDir ? [tempInputDir] : []),
-          ])
-        : undefined;
-      const result = await this.spawnExecution(rewritten, { env, timeoutMs, sandboxProfile }, onLog);
+          ],
+          network,
+        });
+        onLog('system', network
+          ? '[Native] Sealed run: reads only the chosen files, writes only to its own folder; internet allowed for this job.'
+          : '[Native] Sealed run: no internet, reads only the chosen files, writes only to its own folder.');
+      }
+      const result = await this.spawnExecution(rewritten, { env: runEnv, timeoutMs, sandboxProfile, cwd }, onLog);
 
       let outputFiles: string[] = [];
       try {
@@ -92,10 +137,11 @@ export class NativeExecutor implements IExecutor {
         stdout: result.stdout,
         stderr: result.stderr,
         error: result.exitCode !== 0 ? result.stderr || `Exited with code ${result.exitCode}` : undefined,
-        ...(opts.sandbox ? { sandboxed } : {}),
+        sandboxed,
       };
     } finally {
       if (tempInputDir) fs.rmSync(tempInputDir, { recursive: true, force: true });
+      if (scratchDir) fs.rmSync(scratchDir, { recursive: true, force: true });
       // Without a chosen folder the private output folder is kept so the
       // renderer can open the generated files from there.
       if (outputDir) fs.rmSync(tempOutputDir, { recursive: true, force: true });
@@ -235,16 +281,17 @@ export class NativeExecutor implements IExecutor {
 
   private spawnExecution(
     execution: ResolvedExecution,
-    opts: { env?: Record<string, string>; timeoutMs: number; sandboxProfile?: string },
+    opts: { env?: Record<string, string>; timeoutMs: number; sandboxProfile?: string; cwd?: string },
     onLog: LogCallback,
   ): Promise<CaptureResult> {
     return new Promise((resolve) => {
       const [file, args] = execution.mode === 'shell'
         ? ['sh', ['-lc', execution.shellScript ?? '']] as const
         : [execution.executable ?? '', execution.args ?? []] as const;
+      const spawnOptions = { env: executionEnvironment(opts.env), ...(opts.cwd ? { cwd: opts.cwd } : {}) };
       const proc = opts.sandboxProfile
-        ? spawn(SANDBOX_EXEC, ['-p', opts.sandboxProfile, file, ...args], { env: executionEnvironment(opts.env) })
-        : spawn(file, [...args], { env: executionEnvironment(opts.env) });
+        ? spawn(SANDBOX_EXEC, ['-p', opts.sandboxProfile, file, ...args], spawnOptions)
+        : spawn(file, [...args], spawnOptions);
 
       this.activeProcess = proc;
 

@@ -22,7 +22,7 @@ CLUI presents proven open-source file tools as small, task-oriented apps. Choose
 3. **Use a guided mini-app** — select files, choose simple options, and get local output.
 4. **Experiment when needed** — advanced users can ask CLUI to adapt another GitHub repository.
 
-Every tool runs locally — inside an isolated Docker container by default, or natively via Homebrew/pip/npm for known tools when Docker is unavailable.
+Every tool runs locally. Known tools are installed by CLUI itself where it can (pinned downloads, and Python and Node tools through its own uv and Node.js), otherwise through Homebrew/pip/npm, and only then in a Docker container. On macOS every native run is sealed (see below).
 
 ---
 
@@ -30,6 +30,8 @@ Every tool runs locally — inside an isolated Docker container by default, or n
 
 CLUI runs third-party code on your machine, so it is built defense-first:
 
+- **Sealed native runs (macOS)** — every run can read only the files you chose, its tool, and system folders; it writes only into its own private folder (results are then copied to your folder, never overwriting) and has a private home folder. It has no internet unless the job is saved as needing it.
+- **Pinned tool installs** — tools CLUI installs itself are pinned to exact versions and checksums; Node tools are installed with lifecycle scripts off, inside CLUI's own folder.
 - **Container isolation** — tools run in Docker containers with no network (`NetworkMode: none`), memory/CPU caps, a process limit, and auto-cleanup.
 - **Schema validation gates** — AI-generated and community-registry interfaces are structurally validated before use; step identifiers are restricted to a safe charset so they can never escape their sandbox directories.
 - **Execution consent** — a job runs when you click its button; the exact command and the files it reads and writes are one click away under Details. Workflows with powerful shell commands ask once more in a separate confirmation.
@@ -56,7 +58,7 @@ CLUI runs third-party code on your machine, so it is built defense-first:
 ## Requirements
 
 - **macOS** (Linux/Windows support planned)
-- **Docker Desktop** — recommended; known tools fall back to Homebrew/pip/npm when Docker is unavailable
+- **Docker Desktop** — optional; only needed for tools CLUI cannot install itself or through Homebrew/pip/npm
 - **Anthropic API key** — for UI generation and AI features ([get one here](https://console.anthropic.com))
 - Node.js ≥ 20 (for development only)
 
