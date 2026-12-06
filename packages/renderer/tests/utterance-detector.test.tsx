@@ -19,7 +19,7 @@ describe('UtteranceDetector', () => {
     expect(run(detector, clock, 0.002, 500)).toEqual([]);
     expect(run(detector, clock, 0.2, 1200)).toEqual(['speech-start']);
     expect(detector.speaking).toBe(true);
-    expect(run(detector, clock, 0.002, 1000)).toEqual(['utterance-end']);
+    expect(run(detector, clock, 0.002, 1800)).toEqual(['utterance-end']);
     expect(detector.speaking).toBe(false);
   });
 
@@ -29,7 +29,15 @@ describe('UtteranceDetector', () => {
     run(detector, clock, 0.2, 600);
     expect(run(detector, clock, 0.002, 500)).toEqual([]);
     expect(run(detector, clock, 0.2, 600)).toEqual([]);
-    expect(run(detector, clock, 0.002, 1000)).toEqual(['utterance-end']);
+    expect(run(detector, clock, 0.002, 1800)).toEqual(['utterance-end']);
+  });
+
+  it('waits through a thinking pause of over a second', () => {
+    const detector = new UtteranceDetector();
+    const clock = { now: 0 };
+    run(detector, clock, 0.2, 600);
+    expect(run(detector, clock, 0.002, 1200)).toEqual([]);
+    expect(detector.speaking).toBe(true);
   });
 
   it('ignores a click and drops a cough', () => {
@@ -38,7 +46,7 @@ describe('UtteranceDetector', () => {
     expect(run(detector, clock, 0.3, 50)).toEqual([]); // shorter than the onset
     expect(run(detector, clock, 0.002, 1200)).toEqual([]);
     expect(run(detector, clock, 0.3, 200)).toEqual(['speech-start']);
-    expect(run(detector, clock, 0.002, 1000)).toEqual(['utterance-discard']);
+    expect(run(detector, clock, 0.002, 1800)).toEqual(['utterance-discard']);
   });
 
   it('adapts to a noisy room instead of treating steady noise as speech', () => {
@@ -54,7 +62,7 @@ describe('UtteranceDetector', () => {
     const clock = { now: 1000 };
     detector.beginSpeech(clock.now);
     expect(run(detector, clock, 0.2, 600)).toEqual([]);
-    expect(run(detector, clock, 0.002, 1000)).toEqual(['utterance-end']);
+    expect(run(detector, clock, 0.002, 1800)).toEqual(['utterance-end']);
   });
 
   it('needs louder, longer speech when configured for interruptions', () => {

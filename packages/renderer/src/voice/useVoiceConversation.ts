@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AssistantBuildResponse, AssistantPlan, AssistantTurnResponse } from '@gui-bridge/shared';
+import type { AssistantBuildResponse, AssistantDoResponse, AssistantPlan, AssistantTurnResponse } from '@gui-bridge/shared';
 import { UtteranceDetector, rms } from './UtteranceDetector.js';
 import { recordingToWav } from './wav.js';
+import { t } from '../i18n/index.js';
 
 export type VoicePhase = 'idle' | 'starting' | 'listening' | 'thinking' | 'speaking';
 
@@ -18,8 +19,18 @@ export interface VoiceConversation {
   needsKey: boolean;
   start: () => Promise<void>;
   stop: () => void;
+  /** Cut the assistant off mid-sentence and listen (same as talking over it). */
+  interrupt: () => void;
+  /**
+   * Resolves once the reply being prepared or played has been heard to the
+   * end, and keeps the microphone from reopening after it. Use before handing
+   * over to the next screen, so the last sentence is never cut off.
+   */
+  finishSpeaking: () => Promise<void>;
   /** Stop listening and make what the agreed plan describes. Can be called again after a failure. */
   make: () => Promise<AssistantBuildResponse>;
+  /** Stop listening and carry out an agreed "assistant" plan. Can be called again after a failure. */
+  doTask: () => Promise<AssistantDoResponse>;
 }
 
 const POLL_MS = 50;
@@ -63,7 +74,18 @@ export function useVoiceConversation(): VoiceConversation {
   const listenDetector = useRef(new UtteranceDetector());
   // Interrupting needs clearly louder, longer speech than normal listening, so
   // the assistant's own voice leaking into the microphone does not cut it off.
-  const interruptDetector = useRef(new UtteranceDetector({ threshold: 0.06, noiseMultiplier: 4, onsetMs: 300 }));
+  // The detector's room-noise estimate keeps adapting while the assistant
+  // talks, so it learns how loud the assistant's own voice leaks in.
+  const interruptDetector = useRef(new UtteranceDetector({ threshold: 0.04, noiseMultiplier: 2.5, onsetMs: 250 }));
+  /** After the current reply, stay quiet instead of listening again (handing over). */
+  const holdRef = useRef(false);
+  const speechWaitersRef = useRef<Array<() => void>>([]);
+
+  const releaseSpeechWaiters = useCallback(() => {
+    const waiters = speechWaitersRef.current;
+    speechWaitersRef.current = [];
+    waiters.forEach((resolve) => resolve());
+  }, []);
 
   const enter = useCallback((next: VoicePhase) => {
     phaseRef.current = next;
@@ -99,6 +121,7 @@ export function useVoiceConversation(): VoiceConversation {
   }), []);
 
   const stopPlayback = useCallback(() => {
+    releaseSpeechWaiters();
     if (speakTimerRef.current) { clearTimeout(speakTimerRef.current); speakTimerRef.current = null; }
     const source = playbackRef.current;
     playbackRef.current = null;
@@ -106,19 +129,26 @@ export function useVoiceConversation(): VoiceConversation {
       source.onended = null;
       try { source.stop(); } catch { /* already stopped */ }
     }
-  }, []);
+  }, [releaseSpeechWaiters]);
 
   const listen = useCallback(() => {
+    releaseSpeechWaiters();
+    if (holdRef.current) return;
     listenDetector.current.reset();
     beginCapture();
     enter('listening');
-  }, [beginCapture, enter]);
+  }, [beginCapture, enter, releaseSpeechWaiters]);
 
   const speak = useCallback(async (speech: Uint8Array | undefined, text: string, run: number) => {
     interruptDetector.current.reset();
     beginCapture(); // keep recording so an interruption's first words are not lost
     enter('speaking');
-    const done = () => { if (run === runRef.current && phaseRef.current === 'speaking') listen(); };
+    const done = () => {
+      if (run !== runRef.current || phaseRef.current !== 'speaking') return;
+      playbackRef.current = null;
+      if (holdRef.current) { releaseSpeechWaiters(); enter('thinking'); return; }
+      listen();
+    };
     const context = contextRef.current;
     if (speech && context) {
       try {
@@ -137,13 +167,13 @@ export function useVoiceConversation(): VoiceConversation {
       }
     }
     speakTimerRef.current = setTimeout(done, Math.max(1500, text.length * 55));
-  }, [beginCapture, enter, listen]);
+  }, [beginCapture, enter, listen, releaseSpeechWaiters]);
 
   const handleReply = useCallback(async (reply: AssistantTurnResponse, run: number) => {
     if (run !== runRef.current) return;
     if (!reply.ok) {
       setNeedsKey(!!reply.needsKey);
-      setError(reply.error ?? 'Something went wrong. Please try again.');
+      setError(reply.error ?? t('assistant.voice.genericError'));
       if (reply.needsKey || !sessionRef.current) return;
       listen();
       return;
@@ -202,7 +232,7 @@ export function useVoiceConversation(): VoiceConversation {
       await handleReply(reply, run);
     } catch {
       if (run !== runRef.current) return;
-      setError('Could not reach the assistant. Check your internet connection.');
+      setError(t('assistant.voice.unreachable'));
       listen();
     }
   }, [acknowledge, enter, finishCapture, handleReply, listen]);
@@ -230,6 +260,22 @@ export function useVoiceConversation(): VoiceConversation {
     }
   }, [beginCapture, enter, sendUtterance, stopPlayback]);
 
+  const interrupt = useCallback(() => {
+    if (phaseRef.current !== 'speaking') return;
+    stopPlayback();
+    listen();
+  }, [listen, stopPlayback]);
+
+  const finishSpeaking = useCallback((): Promise<void> => {
+    holdRef.current = true;
+    if (phaseRef.current !== 'speaking' && phaseRef.current !== 'thinking') return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      // Never wait forever on a reply that does not come.
+      const timer = setTimeout(resolve, 30_000);
+      speechWaitersRef.current.push(() => { clearTimeout(timer); resolve(); });
+    });
+  }, []);
+
   const stop = useCallback(() => {
     runRef.current += 1;
     if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
@@ -253,27 +299,44 @@ export function useVoiceConversation(): VoiceConversation {
     enter('idle');
   }, [enter, stopPlayback]);
 
-  const make = useCallback(async (): Promise<AssistantBuildResponse> => {
+  /**
+   * Stop listening and hand the agreed plan to main. The session is detached
+   * first so stopping the microphone does not end it, and is kept until the
+   * call succeeds, so a failure can be tried again.
+   */
+  const handOver = useCallback(async <T extends { ok: boolean; error?: string }>(
+    call: (sessionId: string) => Promise<T>,
+  ): Promise<T | { ok: false; error: string }> => {
     const sessionId = sessionRef.current ?? buildSessionRef.current;
-    if (!sessionId) return { ok: false, error: 'That conversation has ended. Start a new one.' };
-    // Detach the session first so stopping the microphone does not end it.
+    if (!sessionId) return { ok: false, error: t('assistant.voice.ended') };
     sessionRef.current = null;
     buildSessionRef.current = sessionId;
     stop();
     try {
-      const result = await window.electronAPI.assistant.build({ sessionId });
+      const result = await call(sessionId);
       if (result.ok) {
         buildSessionRef.current = null;
         void window.electronAPI.assistant.end({ sessionId }).catch(() => {});
       }
       return result;
     } catch {
-      return { ok: false, error: 'Something went wrong. Please try again.' };
+      return { ok: false, error: t('assistant.voice.genericError') };
     }
   }, [stop]);
 
+  const make = useCallback(
+    (): Promise<AssistantBuildResponse> => handOver((sessionId) => window.electronAPI.assistant.build({ sessionId })),
+    [handOver],
+  );
+
+  const doTask = useCallback(
+    (): Promise<AssistantDoResponse> => handOver((sessionId) => window.electronAPI.assistant.do({ sessionId })),
+    [handOver],
+  );
+
   const start = useCallback(async () => {
     if (phaseRef.current !== 'idle') return;
+    holdRef.current = false;
     const run = ++runRef.current;
     setError(null);
     setNeedsKey(false);
@@ -289,7 +352,7 @@ export function useVoiceConversation(): VoiceConversation {
       });
     } catch {
       if (run !== runRef.current) return;
-      setError('CLUI could not use the microphone. Allow it in your computer’s privacy settings, then try again.');
+      setError(t('assistant.voice.microphone'));
       enter('idle');
       return;
     }
@@ -309,14 +372,14 @@ export function useVoiceConversation(): VoiceConversation {
       if (run !== runRef.current) return;
       if (!reply.ok) {
         setNeedsKey(!!reply.needsKey);
-        setError(reply.error ?? 'Could not start the conversation.');
+        setError(reply.error ?? t('assistant.voice.couldNotStart'));
         stop();
         return;
       }
       await handleReply(reply, run);
     } catch {
       if (run !== runRef.current) return;
-      setError('Could not reach the assistant. Check your internet connection.');
+      setError(t('assistant.voice.unreachable'));
       stop();
     }
   }, [enter, handleReply, stop, tick]);
@@ -324,5 +387,5 @@ export function useVoiceConversation(): VoiceConversation {
   // Release the microphone when the screen goes away.
   useEffect(() => stop, [stop]);
 
-  return { phase, said, level, plan, confirmed, error, needsKey, start, stop, make };
+  return { phase, said, level, plan, confirmed, error, needsKey, start, stop, interrupt, finishSpeaking, make, doTask };
 }

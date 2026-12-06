@@ -3,6 +3,7 @@ import type { FileContext } from '@gui-bridge/shared';
 import { Button, Field, IconButton, Notice, Toggle } from '../../../ui/index.js';
 import { normalizeTags } from './useFileDraft.js';
 import type { FileDraft } from './useFileDraft.js';
+import { useT } from '../../../../i18n/index.js';
 import '../Finder.css';
 
 interface Props {
@@ -14,6 +15,7 @@ interface Props {
 }
 
 export function FileDetailsEditor({ context, draft, saving, saveError, onSave }: Props) {
+  const t = useT();
   const [tagInput, setTagInput] = useState('');
   const has = (id: string) => context.editableFields.some((f) => f.id === id);
 
@@ -23,23 +25,23 @@ export function FileDetailsEditor({ context, draft, saving, saveError, onSave }:
   }
 
   if (context.editableFields.length === 0) {
-    return <p className="ui-muted ui-small">Tags and details can only be edited on a Mac for now.</p>;
+    return <p className="ui-muted ui-small">{t('jobs.file.macOnly')}</p>;
   }
 
   return (
     <>
       {has('tags') && (
-        <Field label="Tags" hint="Short labels that make the file easier to find later.">
+        <Field label={t('jobs.file.tags')} hint={t('jobs.file.tagsHint')}>
           {({ inputId, describedBy }) => (
             <>
               <div className="finder-tags">
                 {draft.tags.map((tag) => (
                   <span key={tag} className="finder-tag">
                     {tag}
-                    <IconButton icon="close" size={14} label={`Remove tag ${tag}`} onClick={() => draft.setTags(draft.tags.filter((t) => t !== tag))} />
+                    <IconButton icon="close" size={14} label={t('jobs.file.removeTag', { tag })} onClick={() => draft.setTags(draft.tags.filter((other) => other !== tag))} />
                   </span>
                 ))}
-                {draft.tags.length === 0 && <span className="ui-muted ui-small">No tags yet.</span>}
+                {draft.tags.length === 0 && <span className="ui-muted ui-small">{t('jobs.file.noTags')}</span>}
               </div>
               <div className="ui-row">
                 <input
@@ -49,7 +51,7 @@ export function FileDetailsEditor({ context, draft, saving, saveError, onSave }:
                   style={{ flex: 1, minWidth: 160 }}
                   type="text"
                   value={tagInput}
-                  placeholder="Add a tag"
+                  placeholder={t('jobs.file.addTagPlaceholder')}
                   onChange={(e) => setTagInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ',') {
@@ -58,7 +60,7 @@ export function FileDetailsEditor({ context, draft, saving, saveError, onSave }:
                     }
                   }}
                 />
-                <Button size="sm" onClick={() => addTag(tagInput)} disabled={!tagInput.trim()}>Add</Button>
+                <Button size="sm" onClick={() => addTag(tagInput)} disabled={!tagInput.trim()}>{t('jobs.file.add')}</Button>
               </div>
             </>
           )}
@@ -68,28 +70,28 @@ export function FileDetailsEditor({ context, draft, saving, saveError, onSave }:
       {has('locked') && (
         <div className="finder-switch">
           <div>
-            <div className="ui-h3" style={{ fontSize: 'var(--fs-md)' }}>Locked</div>
-            <div className="ui-muted ui-small">Marks the file as locked so it is harder to change by accident.</div>
+            <div className="ui-h3" style={{ fontSize: 'var(--fs-md)' }}>{t('jobs.file.locked')}</div>
+            <div className="ui-muted ui-small">{t('jobs.file.lockedHint')}</div>
           </div>
-          <Toggle label="Locked" checked={draft.locked} onChange={draft.setLocked} />
+          <Toggle label={t('jobs.file.locked')} checked={draft.locked} onChange={draft.setLocked} />
         </div>
       )}
 
       {has('hideExtension') && (
         <div className="finder-switch">
           <div>
-            <div className="ui-h3" style={{ fontSize: 'var(--fs-md)' }}>Hide file extension</div>
-            <div className="ui-muted ui-small">Hides the file ending (like .png) in the name shown in Finder.</div>
+            <div className="ui-h3" style={{ fontSize: 'var(--fs-md)' }}>{t('jobs.file.hideExt')}</div>
+            <div className="ui-muted ui-small">{t('jobs.file.hideExtHint')}</div>
           </div>
-          <Toggle label="Hide file extension" checked={draft.hideExtension} onChange={draft.setHideExtension} />
+          <Toggle label={t('jobs.file.hideExt')} checked={draft.hideExtension} onChange={draft.setHideExtension} />
         </div>
       )}
 
-      {saveError && <Notice tone="danger">{saveError} Your edits are still here; try saving again.</Notice>}
+      {saveError && <Notice tone="danger">{saveError} {t('jobs.file.saveAgain')}</Notice>}
 
       <div className="ui-row">
-        <Button variant="secondary" size="sm" loading={saving} disabled={!draft.dirty} onClick={onSave}>Save</Button>
-        <Button variant="ghost" size="sm" disabled={!draft.dirty || saving} onClick={draft.reset}>Discard</Button>
+        <Button variant="secondary" size="sm" loading={saving} disabled={!draft.dirty} onClick={onSave}>{t('jobs.save')}</Button>
+        <Button variant="ghost" size="sm" disabled={!draft.dirty || saving} onClick={draft.reset}>{t('jobs.discard')}</Button>
       </div>
     </>
   );

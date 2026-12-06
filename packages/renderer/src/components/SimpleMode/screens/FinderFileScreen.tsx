@@ -7,6 +7,7 @@ import { FileSuggestions } from './finder/FileSuggestions.js';
 import { FileDetailsEditor } from './finder/FileDetailsEditor.js';
 import { FileTechnicalDetails } from './finder/FileTechnicalDetails.js';
 import { normalizeTags, useFileDraft } from './finder/useFileDraft.js';
+import { useT } from '../../../i18n/index.js';
 import './Finder.css';
 
 interface Props {
@@ -17,6 +18,7 @@ interface Props {
 }
 
 export function FinderFileScreen({ filePath, onBack, onOpenProject, onInstall }: Props) {
+  const t = useT();
   const [context, setContext] = useState<FileContext | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -38,13 +40,13 @@ export function FinderFileScreen({ filePath, onBack, onOpenProject, onInstall }:
         if (!alive) return;
         if (!result.ok || !result.context) {
           setContext(null);
-          setError('CLUI could not read this file.');
+          setError(t('jobs.file.readFailed'));
           setErrorDetail(result.error ?? null);
         } else {
           setContext(result.context);
         }
       } catch {
-        if (alive) setError('CLUI could not read this file.');
+        if (alive) setError(t('jobs.file.readFailed'));
       } finally {
         if (alive) setLoading(false);
       }
@@ -73,13 +75,13 @@ export function FinderFileScreen({ filePath, onBack, onOpenProject, onInstall }:
         },
       });
       if (!response.ok || !response.context) {
-        setSaveError(response.error ?? 'CLUI could not save these details.');
+        setSaveError(response.error ?? t('jobs.file.saveFailed'));
         return false;
       }
       setContext(response.context);
       return true;
     } catch {
-      setSaveError('CLUI could not save these details.');
+      setSaveError(t('jobs.file.saveFailed'));
       return false;
     } finally {
       setSaving(false);
@@ -105,7 +107,7 @@ export function FinderFileScreen({ filePath, onBack, onOpenProject, onInstall }:
 
   async function run(fn: () => Promise<unknown>) {
     setActionError(null);
-    try { await fn(); } catch { setActionError('CLUI could not do that. Please try again.'); }
+    try { await fn(); } catch { setActionError(t('jobs.file.actionFailed')); }
   }
 
   function handleBack() {
@@ -116,7 +118,7 @@ export function FinderFileScreen({ filePath, onBack, onOpenProject, onInstall }:
     return (
       <div className="ui-page ui-page--narrow">
         <BackButton onClick={onBack} />
-        <div className="ui-row ui-muted" role="status"><span className="ui-spinner" aria-hidden /> Looking at this file…</div>
+        <div className="ui-row ui-muted" role="status"><span className="ui-spinner" aria-hidden /> {t('jobs.file.looking')}</div>
       </div>
     );
   }
@@ -125,9 +127,9 @@ export function FinderFileScreen({ filePath, onBack, onOpenProject, onInstall }:
     return (
       <div className="ui-page ui-page--narrow">
         <BackButton onClick={onBack} />
-        <h1 className="ui-h2">CLUI couldn&apos;t read this file</h1>
-        <Notice tone="danger">Check that the file still exists and that CLUI is allowed to open it, then try choosing it again.</Notice>
-        {errorDetail && <Disclosure label="Details"><p className="ui-small ui-muted ui-mono">{errorDetail}</p></Disclosure>}
+        <h1 className="ui-h2">{t('jobs.file.cantReadTitle')}</h1>
+        <Notice tone="danger">{t('jobs.file.cantReadHelp')}</Notice>
+        {errorDetail && <Disclosure label={t('jobs.details')}><p className="ui-small ui-muted ui-mono">{errorDetail}</p></Disclosure>}
       </div>
     );
   }
@@ -140,13 +142,13 @@ export function FinderFileScreen({ filePath, onBack, onOpenProject, onInstall }:
         <Notice
           action={
             <span className="ui-row">
-              <Button size="sm" variant="primary" loading={saving} onClick={async () => { if (await save()) pendingLeave(); else setPendingLeave(null); }}>Save</Button>
-              <Button size="sm" variant="secondary" onClick={pendingLeave}>Discard</Button>
-              <Button size="sm" variant="ghost" onClick={() => setPendingLeave(null)}>Keep editing</Button>
+              <Button size="sm" variant="primary" loading={saving} onClick={async () => { if (await save()) pendingLeave(); else setPendingLeave(null); }}>{t('jobs.save')}</Button>
+              <Button size="sm" variant="secondary" onClick={pendingLeave}>{t('jobs.discard')}</Button>
+              <Button size="sm" variant="ghost" onClick={() => setPendingLeave(null)}>{t('jobs.file.keepEditing')}</Button>
             </span>
           }
         >
-          You have unsaved changes to this file&apos;s details.
+          {t('jobs.file.unsaved')}
         </Notice>
       )}
 
@@ -160,13 +162,13 @@ export function FinderFileScreen({ filePath, onBack, onOpenProject, onInstall }:
       <FileSuggestions primary={primary} others={others} onAction={handleAction} />
 
       <section className="finder-section" aria-labelledby="finder-sees">
-        <h2 id="finder-sees" className="ui-h3">What CLUI sees</h2>
+        <h2 id="finder-sees" className="ui-h3">{t('jobs.finder.sees')}</h2>
         <p>{context.summary}</p>
         {context.details && <p className="ui-muted ui-small">{context.details}</p>}
       </section>
 
       <div className="ui-stack">
-        <Disclosure label="Edit tags and details">
+        <Disclosure label={t('jobs.file.editDetails')}>
           <FileDetailsEditor
             context={context}
             draft={draft}
@@ -175,7 +177,7 @@ export function FinderFileScreen({ filePath, onBack, onOpenProject, onInstall }:
             onSave={() => void save()}
           />
         </Disclosure>
-        <Disclosure label="Details">
+        <Disclosure label={t('jobs.details')}>
           <FileTechnicalDetails context={context} />
         </Disclosure>
       </div>

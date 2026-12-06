@@ -75,6 +75,18 @@ export interface AssistantBuildResponse {
   error?: string;
 }
 
+/** Result of carrying out an agreed "assistant" plan. */
+export interface AssistantDoResponse {
+  ok: boolean;
+  /** The answer, kept as a page under "Made for you". */
+  creation?: Creation;
+  /** The answer as plain text, to show on screen. */
+  answer?: string;
+  /** The person closed the file dialog without choosing. */
+  canceled?: boolean;
+  error?: string;
+}
+
 export interface CreationsAPI {
   list: () => Promise<Creation[]>;
   open: (req: { id: string }) => Promise<{ ok: boolean; error?: string }>;
@@ -82,7 +94,13 @@ export interface CreationsAPI {
   /** Moves the item to the Trash. */
   remove: (req: { id: string }) => Promise<{ ok: boolean; error?: string }>;
   rename: (req: { id: string; title: string }) => Promise<{ ok: boolean; error?: string; creation?: Creation }>;
+  /** Show the page inside the CLUI window, in a sandboxed view at these bounds (CSS pixels). */
+  attach: (req: { id: string; bounds: CreationViewBounds }) => Promise<{ ok: boolean; error?: string }>;
+  updateBounds: (req: { id: string; bounds: CreationViewBounds }) => Promise<{ ok: boolean }>;
+  detach: (req: { id: string }) => Promise<void>;
 }
+
+export interface CreationViewBounds { x: number; y: number; width: number; height: number }
 
 export interface AssistantAPI {
   turn: (req: AssistantTurnRequest) => Promise<AssistantTurnResponse>;
@@ -90,5 +108,10 @@ export interface AssistantAPI {
   plan: (req: { sessionId: string }) => Promise<AssistantPlanResponse>;
   /** Make the thing described by a "build" plan the person was shown. */
   build: (req: { sessionId: string }) => Promise<AssistantBuildResponse>;
+  /**
+   * Carry out an agreed "assistant" plan (read, check, explain, write). When
+   * the plan needs files, CLUI asks for them in its own open dialog.
+   */
+  do: (req: { sessionId: string }) => Promise<AssistantDoResponse>;
   end: (req: { sessionId: string }) => Promise<void>;
 }

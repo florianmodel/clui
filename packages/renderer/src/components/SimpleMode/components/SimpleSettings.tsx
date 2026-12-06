@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback } from 'react';
-import { DEFAULT_OPENROUTER_MODEL } from '@gui-bridge/shared';
-import type { AppConfig, LLMProvider } from '@gui-bridge/shared';
+import { APP_LANGUAGES, DEFAULT_OPENROUTER_MODEL, languageInfo } from '@gui-bridge/shared';
+import type { AppConfig, LanguageSetting, LLMProvider } from '@gui-bridge/shared';
 import { Dialog, Button, Disclosure, IconButton, Field } from '../../ui/index.js';
 import { FeedbackSection } from '../../common/FeedbackSection.js';
 import { AIKeyForm, PROVIDER_INFO } from './AIKeyForm.js';
+import { systemLanguage, useLanguage } from '../../../i18n/index.js';
 import './AIKeyForm.css';
 
 interface Props {
@@ -16,6 +17,7 @@ interface Props {
 const DOCKER_APP_PATH = '/Applications/Docker.app';
 
 export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassic }: Props) {
+  const { t, setting: languageSetting, setSetting: setLanguageSetting } = useLanguage();
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [editingKey, setEditingKey] = useState(false);
   const [model, setModel] = useState('');
@@ -50,36 +52,55 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
     setModelMsg(null);
     try {
       await window.electronAPI.config.set({ openrouterModel: model.trim() });
-      setModelMsg({ ok: true, text: model.trim() ? 'Saved.' : 'Using the standard model.' });
+      setModelMsg({ ok: true, text: model.trim() ? t('shell.settings.saved') : t('shell.settings.standardModel') });
       void loadConfig();
     } catch (err: unknown) {
       void err;
-      setModelMsg({ ok: false, text: 'CLUI could not use that model name. Check it matches a name on openrouter.ai/models, then try again.' });
+      setModelMsg({ ok: false, text: t('shell.settings.modelError') });
     }
   }
 
   return (
-    <Dialog title="Settings" onClose={onClose} width={480}>
+    <Dialog title={t('shell.settings.title')} onClose={onClose} width={480}>
       <div className="aiset__body">
+        <section className="aiset__section">
+          <Field label={t('common.language')}>
+            {({ inputId, describedBy }) => (
+              <select
+                id={inputId}
+                aria-describedby={describedBy}
+                className="ui-input"
+                value={languageSetting}
+                onChange={(e) => void setLanguageSetting(e.target.value as LanguageSetting)}
+              >
+                <option value="system">{t('common.languageSystem', { language: languageInfo(systemLanguage()).name })}</option>
+                {APP_LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code} lang={l.code}>{l.name}</option>
+                ))}
+              </select>
+            )}
+          </Field>
+        </section>
+
         <section className="aiset__section" aria-labelledby="set-ai">
-          <h3 id="set-ai" className="ui-label">AI service</h3>
+          <h3 id="set-ai" className="ui-label">{t('shell.ai.service')}</h3>
           <div className="aiset__status">
             <span role="status">
-              {config === null ? 'Checking…' : connected ? `Connected to ${PROVIDER_INFO[provider].name}` : 'Not connected'}
+              {config === null ? t('shell.settings.checking') : connected ? t('shell.ai.connectedTo', { name: PROVIDER_INFO[provider].name }) : t('shell.settings.notConnected')}
             </span>
             {!editingKey && config !== null && (
-              <Button size="sm" onClick={() => setEditingKey(true)}>{connected ? 'Change key' : 'Connect'}</Button>
+              <Button size="sm" onClick={() => setEditingKey(true)}>{connected ? t('shell.settings.changeKey') : t('shell.settings.connect')}</Button>
             )}
           </div>
           {editingKey && (
             <AIKeyForm onConnected={() => { setEditingKey(false); void loadConfig(); }} />
           )}
           {connected && provider === 'openrouter' && (
-            <Disclosure label="AI model">
+            <Disclosure label={t('shell.settings.model')}>
                 <form className="ui-stack" onSubmit={(e) => { e.preventDefault(); void saveModel(); }}>
                   <Field
-                    label="Model name"
-                    hint={`Leave empty to use ${DEFAULT_OPENROUTER_MODEL}. Any model name from openrouter.ai/models works.`}
+                    label={t('shell.settings.modelName')}
+                    hint={t('shell.settings.modelHint', { model: DEFAULT_OPENROUTER_MODEL })}
                     error={modelMsg && !modelMsg.ok ? modelMsg.text : null}
                   >
                     {({ inputId, describedBy }) => (
@@ -96,7 +117,7 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
                     )}
                   </Field>
                   <div className="ui-row">
-                    <Button type="submit" size="sm">Save model</Button>
+                    <Button type="submit" size="sm">{t('shell.settings.saveModel')}</Button>
                     {modelMsg?.ok && <span className="ui-small ui-muted" role="status">{modelMsg.text}</span>}
                   </div>
                 </form>
@@ -105,51 +126,51 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
         </section>
 
         <section className="aiset__section" aria-labelledby="set-look">
-          <h3 id="set-look" className="ui-label">Appearance</h3>
-          <div className="aiset__theme" role="radiogroup" aria-label="Appearance">
-            {(['dark', 'light'] as const).map((t) => (
+          <h3 id="set-look" className="ui-label">{t('shell.settings.appearance')}</h3>
+          <div className="aiset__theme" role="radiogroup" aria-label={t('shell.settings.appearance')}>
+            {(['dark', 'light'] as const).map((mode) => (
               <button
-                key={t}
+                key={mode}
                 type="button"
                 role="radio"
-                aria-checked={theme === t}
-                onClick={() => theme !== t && onToggleTheme()}
+                aria-checked={theme === mode}
+                onClick={() => theme !== mode && onToggleTheme()}
               >
-                {t === 'dark' ? 'Dark' : 'Light'}
+                {mode === 'dark' ? t('shell.settings.dark') : t('shell.settings.light')}
               </button>
             ))}
           </div>
         </section>
 
         <section className="aiset__section" aria-labelledby="set-fb">
-          <h3 id="set-fb" className="ui-label">Feedback</h3>
+          <h3 id="set-fb" className="ui-label">{t('shell.settings.feedback')}</h3>
           <FeedbackSection compact />
         </section>
 
         <section className="aiset__section">
-          <Disclosure label="Advanced">
+          <Disclosure label={t('shell.settings.advanced')}>
             <div className="ui-stack">
               <div className="ui-stack">
                 <div className="ui-row" style={{ justifyContent: 'space-between' }}>
                   <span className="ui-small">
-                    Some tools CLUI hasn&apos;t tested need Docker.{' '}
+                    {t('shell.settings.dockerNeeded')}{' '}
                     <span className="ui-muted" role="status">
-                      {dockerStatus === 'checking' ? 'Checking…' : dockerStatus === 'ok' ? 'It is running.' : 'It is not running.'}
+                      {dockerStatus === 'checking' ? t('shell.settings.checking') : dockerStatus === 'ok' ? t('shell.settings.dockerRunning') : t('shell.settings.dockerStopped')}
                     </span>
                   </span>
-                  <IconButton icon="refresh" label="Check Docker again" onClick={() => void checkDocker()} />
+                  <IconButton icon="refresh" label={t('shell.settings.dockerCheck')} onClick={() => void checkDocker()} />
                 </div>
                 {dockerStatus === 'error' && (
                   <div className="ui-row">
-                    <Button size="sm" onClick={() => void window.electronAPI.files.open(DOCKER_APP_PATH)}>Start Docker</Button>
+                    <Button size="sm" onClick={() => void window.electronAPI.files.open(DOCKER_APP_PATH)}>{t('shell.settings.dockerStart')}</Button>
                   </div>
                 )}
               </div>
               <div className="ui-stack">
                 <div className="ui-row">
-                  <Button variant="secondary" onClick={onSwitchToClassic}>Switch to Classic mode</Button>
+                  <Button variant="secondary" onClick={onSwitchToClassic}>{t('shell.settings.classic')}</Button>
                 </div>
-                <p className="ui-small ui-muted">The original interface with more controls.</p>
+                <p className="ui-small ui-muted">{t('shell.settings.classicHint')}</p>
               </div>
             </div>
           </Disclosure>

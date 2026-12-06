@@ -19,6 +19,7 @@ import { SimpleSettings } from './components/SimpleSettings.js';
 import { ConnectAIDialog } from './components/ConnectAIDialog.js';
 import { thingsFromCreations, thingsFromProjects, jobTitle, needsDocker } from './things.js';
 import type { Thing } from './things.js';
+import { t as tr, useT } from '../../i18n/index.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -48,11 +49,11 @@ type Screen =
   | { type: 'home'; query?: string }
   | { type: 'voice' }
   | { type: 'page'; creationId: string }
-  | { type: 'discovery'; intent: string }
+  | { type: 'discovery'; intent: string; goal?: string }
   | { type: 'finderHome'; backTo?: BackTarget }
   | { type: 'finderFolder'; folderPath: string; backTo?: BackTarget }
   | { type: 'finderFile'; filePath: string; backTo?: BackTarget }
-  | { type: 'installing'; owner: string; repo: string; projectName: string; searchResult?: SearchResult; intent?: string; backTo?: BackTarget; launchFilePath?: string }
+  | { type: 'installing'; owner: string; repo: string; projectName: string; searchResult?: SearchResult; intent?: string; goal?: string; backTo?: BackTarget; launchFilePath?: string }
   | { type: 'compatibility'; project: ProjectMeta; backTo?: BackTarget }
   | { type: 'web-app'; project: ProjectMeta; url: string; backTo?: BackTarget }
   | ({ type: 'guided' } & GuidedState)
@@ -76,7 +77,7 @@ function buildFileLaunchOptions(schema: UISchema, filePath: string, workflowId?:
   const fileStep = getAutoFillStep(schema, workflowId);
   const fileName = filePath.split(/[\\/]/).pop() ?? filePath;
   if (!fileStep) {
-    return { contextHint: { title: fileName, description: 'Choose where this file goes below.' } };
+    return { contextHint: { title: fileName, description: tr('shell.fileHint') } };
   }
   return { initialValues: { [fileStep.id]: fileStep.multiple ? [filePath] : filePath } };
 }
@@ -89,6 +90,7 @@ function workflowTitle(schema: UISchema, workflowId?: string): string {
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
+  const t = useT();
   const [screen, setScreen] = useState<Screen>({ type: 'home' });
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [schemas, setSchemas] = useState<Map<string, UISchema>>(new Map());
@@ -162,10 +164,10 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
   async function confirmLeave(): Promise<boolean> {
     if (!runningJob.current) return true;
     const res = await window.electronAPI.dialog.confirm({
-      title: 'Stop and leave?',
-      message: `“${runningJob.current}” is still running.`,
-      detail: 'Leaving this screen stops it. Files it already finished are kept.',
-      confirmLabel: 'Stop and leave',
+      title: t('shell.leave.title'),
+      message: t('shell.leave.message', { name: runningJob.current }),
+      detail: t('shell.leave.detail'),
+      confirmLabel: t('shell.leave.confirm'),
     });
     // The form stops its run when it unmounts.
     if (res.confirmed) { runningJob.current = null; setRunning(null); }
@@ -246,9 +248,9 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
   async function removeThing(thing: Thing) {
     if (thing.kind === 'page' && thing.creationId) {
       const res = await window.electronAPI.dialog.confirm({
-        title: 'Move to Trash',
-        message: `Move “${thing.title}” to the Trash?`,
-        confirmLabel: 'Move to Trash',
+        title: t('shell.moveToTrash'),
+        message: t('shell.trash.message', { name: thing.title }),
+        confirmLabel: t('shell.moveToTrash'),
       });
       if (!res.confirmed) return;
       const res2 = await window.electronAPI.creations.remove({ id: thing.creationId });
@@ -259,12 +261,12 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
     if (!thing.projectId) return;
     const jobCount = things.filter((t) => t.projectId === thing.projectId).length;
     const res = await window.electronAPI.dialog.confirm({
-      title: 'Remove from CLUI',
+      title: t('shell.removeFromClui'),
       message: jobCount > 1
-        ? `Remove “${thing.title}” and the ${jobCount - 1} other things that use the same tool?`
-        : `Remove “${thing.title}”?`,
-      detail: 'Your own files are not touched. You can add it again later.',
-      confirmLabel: 'Remove',
+        ? t('shell.remove.messageOthers', { name: thing.title, count: jobCount - 1 })
+        : t('shell.remove.message', { name: thing.title }),
+      detail: t('shell.remove.detail'),
+      confirmLabel: t('shell.remove.confirm'),
     });
     if (!res.confirmed) return;
     const open = screen.type === 'guided' || screen.type === 'result' ? screen.projectId
@@ -303,7 +305,7 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
     <div style={styles.root} data-theme={theme}>
       {!isOnline && (
         <div style={styles.offlineBanner} role="status">
-          You're offline. Finding new tools needs the internet; things you already have still work.
+          {t('shell.offline')}
         </div>
       )}
 
@@ -345,6 +347,7 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
                 creationId={screen.creationId}
                 title={page.title}
                 createdAt={page.createdAt}
+                obscured={showSettings || keyPrompt !== null}
                 onBack={() => void go({ type: 'home' })}
                 onRename={(title) => renameCreation(screen.creationId, title)}
                 onRemove={() => void removeThing(page)}
@@ -355,9 +358,10 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
           {screen.type === 'voice' && (
             <AssistantScreen
               key={retryKey}
-              onFindTool={(intent) => void go({ type: 'discovery', intent })}
+              onFindTool={(intent, goal) => void go({ type: 'discovery', intent, goal })}
+              onOpenPage={(creationId) => void refreshCreations().then(() => go({ type: 'page', creationId }))}
               onTypeInstead={() => void go({ type: 'home' })}
-              onNeedKey={() => needKey('The voice assistant uses an AI service to understand you.')}
+              onNeedKey={() => needKey(t('shell.needKey.voice'))}
               onCreated={() => void refreshCreations()}
             />
           )}
@@ -366,13 +370,14 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
             <DiscoveryScreen
               key={`${screen.intent}:${retryKey}`}
               intent={screen.intent}
+              goal={screen.goal}
               installedProjects={projects}
               onInstall={(owner, repo, name, searchResult) => {
-                void go({ type: 'installing', owner, repo, projectName: name, searchResult, intent: screen.intent, backTo: { type: 'home', query: screen.intent } });
+                void go({ type: 'installing', owner, repo, projectName: name, searchResult, intent: screen.intent, goal: screen.goal ?? screen.intent, backTo: { type: 'home', query: screen.intent } });
               }}
               onOpenProject={(projectId) => void openProject(projectId, { backTo: { type: 'home', query: screen.intent } })}
               onBack={() => void go({ type: 'home', query: screen.intent })}
-              onNeedKey={() => needKey('Finding new tools uses an AI service to match what you described.')}
+              onNeedKey={() => needKey(t('shell.needKey.discovery'))}
             />
           )}
 
@@ -416,11 +421,12 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
               projectName={screen.projectName}
               searchResult={screen.searchResult}
               intent={screen.intent}
+              goal={screen.goal}
               onComplete={(projectId) => {
                 void handleInstallComplete(projectId, { sourceFilePath: screen.launchFilePath, backTo: screen.backTo });
               }}
               onBack={() => navigateTo(screen.backTo)}
-              onNeedKey={() => needKey('Setting up this tool uses an AI service to build its screen.')}
+              onNeedKey={() => needKey(t('shell.needKey.setup'))}
             />
           )}
 
@@ -462,7 +468,7 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
                 setScreen({ ...guided, type: 'result', outputFiles, outputDir, logs, lastValues: values });
               }}
               onBack={() => navigateTo(screen.backTo)}
-              onNeedKey={() => needKey('Fixing a failed run uses an AI service.')}
+              onNeedKey={() => needKey(t('shell.needKey.fix'))}
             />
           )}
 

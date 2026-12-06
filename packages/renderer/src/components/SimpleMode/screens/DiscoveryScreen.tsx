@@ -9,12 +9,15 @@ import {
 } from '@gui-bridge/shared';
 import { BackButton, Button, Disclosure, Icon, Notice, Progress, iconForText } from '../../ui/index.js';
 import { isMissingKeyError, isRateLimitError } from './flowUtils.js';
+import { t as translateNow, useT } from '../../../i18n/index.js';
 import './ProjectFlow.css';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface Props {
   intent: string;
+  /** What the person wants, in their own words (from the voice plan). Shown instead of the search words. */
+  goal?: string;
   installedProjects: ProjectMeta[];
   onInstall: (owner: string, repo: string, name: string, searchResult: SearchResult) => void;
   onOpenProject: (projectId: string) => void;
@@ -34,16 +37,22 @@ interface ResultCard {
 
 const VISIBLE_RESULTS = 5;
 
+function sentenceCase(text: string): string {
+  const clean = text.trim().replace(/\s+/g, ' ').replace(/[.!]+$/, '');
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+
 function headingFor(intent: string): string {
   const text = intent.trim().replace(/\s+/g, ' ');
-  if (text.length <= 60) return `Results for \u201c${text}\u201d`;
+  if (text.length <= 60) return translateNow('setup.discovery.resultsFor', { query: text });
   const cut = text.slice(0, 60);
   const lastSpace = cut.lastIndexOf(' ');
   const short = (lastSpace > 20 ? cut.slice(0, lastSpace) : cut).replace(/[\s,.;:]+$/, '');
-  return `Results for \u201c${short}\u2026\u201d`;
+  return translateNow('setup.discovery.resultsFor', { query: `${short}\u2026` });
 }
 
-export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenProject, onBack, onNeedKey }: Props) {
+export function DiscoveryScreen({ intent, goal, installedProjects, onInstall, onOpenProject, onBack, onNeedKey }: Props) {
+  const t = useT();
   const [state, setState] = useState<State>('loading');
   const [results, setResults] = useState<ResultCard[]>([]);
   const [source, setSource] = useState<'local' | 'github' | 'llm'>('local');
@@ -91,7 +100,7 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
         const res = await window.electronAPI.github.search({ query: intent });
         if (stale()) return;
         if (!res.ok) {
-          failWith(res.error ?? 'Search failed', !!res.rateLimited);
+          failWith(res.error ?? t('setup.discovery.searchFailed'), !!res.rateLimited);
           return;
         }
         const exactRef = parseGitHubRepositoryInput(intent);
@@ -103,8 +112,8 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
         setResults(githubResults.map((item) => ({
           owner: item.owner,
           repo: item.repo,
-          description: item.description || 'No description provided.',
-          why: exactRef ? 'Matches the address you entered' : 'The name matches your search',
+          description: item.description || t('setup.discovery.noDescription'),
+          why: exactRef ? t('setup.discovery.whyAddress') : t('setup.discovery.whyName'),
           searchResult: item,
         })));
         setSource('github');
@@ -112,7 +121,7 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
         return;
       } catch (err) {
         if (stale()) return;
-        failWith(err instanceof Error ? err.message : 'Search failed');
+        failWith(err instanceof Error ? err.message : t('setup.discovery.searchFailed'));
         return;
       }
     }
@@ -147,7 +156,7 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
       const res = await window.electronAPI.github.recommend({ description: intent });
       if (stale()) return;
       if (!res.ok) {
-        failWith(res.error ?? 'Search failed', !!(res as { rateLimited?: boolean }).rateLimited);
+        failWith(res.error ?? t('setup.discovery.searchFailed'), !!(res as { rateLimited?: boolean }).rateLimited);
         return;
       }
       if (!res.repos || res.repos.length === 0) {
@@ -175,7 +184,7 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
       setState('results');
     } catch (err) {
       if (stale()) return;
-      failWith(err instanceof Error ? err.message : 'Search failed');
+      failWith(err instanceof Error ? err.message : t('setup.discovery.searchFailed'));
     }
   }
 
@@ -191,10 +200,10 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
     const name = friendlyProjectName(card.repo);
     if (source !== 'local') {
       const confirmation = await window.electronAPI.dialog.confirm({
-        title: `Set up ${name}?`,
-        message: "CLUI hasn't tested this one yet. It will download it and check that it works on this Mac.",
-        detail: 'If it is a web app, its setup scripts run on this Mac with your user permissions.',
-        confirmLabel: 'Set up',
+        title: t('setup.discovery.confirmTitle', { name }),
+        message: t('setup.discovery.confirmMessage'),
+        detail: t('setup.discovery.confirmDetail'),
+        confirmLabel: t('setup.discovery.confirmLabel'),
       });
       if (!confirmation.confirmed) return;
     }
@@ -204,20 +213,75 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
 
   const isRepoInput = classifyDiscoveryInput(intent) === 'repository';
   const visible = showAll ? results : results.slice(0, VISIBLE_RESULTS);
+  // A described task gets one recommended way, in terms of the result; the
+  // tools behind it stay out of the way. Repository searches keep the list.
+  const guided = !isRepoInput && state === 'results' && results.length > 0;
+  const best = results[0];
+  const bestInstalled = best ? installedProjects.find((p) => p.projectId === `${best.owner}--${best.repo}`)?.status === 'ready' : false;
 
   return (
     <div className="ui-page ui-page--narrow">
       <BackButton onClick={onBack} />
-      <h1 className="ui-h1">{headingFor(intent)}</h1>
+      <h1 className="ui-h1">{guided || goal ? sentenceCase(goal ?? intent) : headingFor(intent)}</h1>
+
+      {guided && best && (
+        <>
+          <div className="ui-card pf-card pf-card--recommended">
+            <span className="pf-card__icon"><Icon name={iconForText(`${goal ?? intent} ${best.description}`)} size={20} /></span>
+            <div className="pf-card__body">
+              <h2 className="pf-card__title">{bestInstalled ? t('setup.discovery.readyTitle') : t('setup.discovery.canDoTitle')}</h2>
+              <p className="pf-card__desc">
+                {bestInstalled
+                  ? t('setup.discovery.readyDesc')
+                  : t('setup.discovery.setupDesc')}
+              </p>
+            </div>
+            <Button
+              className="pf-card__action"
+              variant="primary"
+              size="lg"
+              loading={installingId === `${best.owner}--${best.repo}`}
+              onClick={() => void handleUse(best)}
+            >
+              {bestInstalled ? t('setup.discovery.start') : t('setup.discovery.setItUp')}
+            </Button>
+          </div>
+          {results.length > 1 && (
+            <Disclosure label={t('setup.discovery.otherWays')}>
+              <ul className="ui-stack" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+                {results.slice(1, VISIBLE_RESULTS).map((card) => {
+                  const projectId = `${card.owner}--${card.repo}`;
+                  const isInstalled = installedProjects.find((p) => p.projectId === projectId)?.status === 'ready';
+                  const name = friendlyProjectName(card.repo);
+                  return (
+                    <li key={projectId} className="ui-card pf-card">
+                      <div className="pf-card__body">
+                        <h3 className="pf-card__title">{name}</h3>
+                        <p className="pf-card__desc">{card.description}</p>
+                      </div>
+                      <Button className="pf-card__action" variant="secondary" loading={installingId === projectId} onClick={() => void handleUse(card)}>
+                        {isInstalled ? t('setup.open') : t('setup.discovery.useThis')}
+                      </Button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Disclosure>
+          )}
+          <div className="ui-row">
+            <Button variant="ghost" size="sm" onClick={onBack}>{t('setup.discovery.notWhatINeed')}</Button>
+          </div>
+        </>
+      )}
 
       {state === 'loading' && (
         <div className="pf-center" role="status">
-          <Progress label="Searching" />
-          <p className="ui-muted">Looking for the right tool…</p>
+          <Progress label={t('setup.discovery.searching')} />
+          <p className="ui-muted">{t('setup.discovery.finding')}</p>
         </div>
       )}
 
-      {state === 'results' && (
+      {state === 'results' && !guided && (
         <>
           <ul className="ui-stack" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
             {visible.map((card, index) => {
@@ -233,16 +297,16 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
                     <h2 className="pf-card__title">{name}</h2>
                     <p className="pf-card__desc">{card.description}</p>
                     {card.why && <p className="pf-card__why">{card.why}</p>}
-                    {source === 'llm' && <p className="pf-card__why">Suggested by AI</p>}
+                    {source === 'llm' && <p className="pf-card__why">{t('setup.discovery.suggestedByAI')}</p>}
                   </div>
                   <Button
                     className="pf-card__action"
                     variant={index === 0 && !isInstalled ? 'primary' : 'secondary'}
                     loading={isInstalling}
                     onClick={() => void handleUse(card)}
-                    aria-label={`${isInstalled ? 'Open' : 'Use this'}: ${name}`}
+                    aria-label={t('setup.discovery.actionFor', { action: isInstalled ? t('setup.open') : t('setup.discovery.useThis'), name })}
                   >
-                    {isInstalled ? 'Open' : 'Use this'}
+                    {isInstalled ? t('setup.open') : t('setup.discovery.useThis')}
                   </Button>
                 </li>
               );
@@ -250,13 +314,13 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
           </ul>
           <div className="ui-row">
             {!showAll && results.length > VISIBLE_RESULTS && (
-              <Button variant="ghost" size="sm" onClick={() => setShowAll(true)}>Show more</Button>
+              <Button variant="ghost" size="sm" onClick={() => setShowAll(true)}>{t('setup.discovery.showMore')}</Button>
             )}
-            <Button variant="ghost" size="sm" onClick={onBack}>Try different words</Button>
+            <Button variant="ghost" size="sm" onClick={onBack}>{t('setup.discovery.differentWords')}</Button>
           </div>
           {!hasKey && (
-            <Notice action={<Button size="sm" onClick={onNeedKey}>Connect</Button>}>
-              These are matches by name. Connect an AI service and CLUI can understand what you described.
+            <Notice action={<Button size="sm" onClick={onNeedKey}>{t('setup.discovery.connect')}</Button>}>
+              {t('setup.discovery.nameMatchesNotice')}
             </Notice>
           )}
         </>
@@ -264,13 +328,13 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
 
       {state === 'empty' && (
         <div className="pf-center">
-          <h2 className="ui-h2">Nothing found for that</h2>
+          <h2 className="ui-h2">{t('setup.discovery.nothingFound')}</h2>
           <p className="ui-muted">
             {isRepoInput
-              ? 'Check the spelling, or paste the full address of the project.'
-              : 'Try saying what kind of file you have, for example “compress a video” or “resize photos”.'}
+              ? t('setup.discovery.emptyRepoHint')
+              : t('setup.discovery.emptyTaskHint')}
           </p>
-          <div><Button variant="secondary" onClick={onBack}>Try different words</Button></div>
+          <div><Button variant="secondary" onClick={onBack}>{t('setup.discovery.differentWords')}</Button></div>
         </div>
       )}
 
@@ -278,21 +342,21 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
         <div className="pf-center" role="alert">
           <h2 className="ui-h2">
             {errorKind === 'key'
-              ? 'Connect an AI service to find new tools.'
+              ? t('setup.discovery.errorKey')
               : errorKind === 'offline'
-                ? "You\u2019re offline. Finding new tools needs the internet."
+                ? t('setup.discovery.errorOffline')
                 : errorKind === 'rate'
-                  ? 'Too many searches in a short time. Try again in a minute.'
-                  : "CLUI couldn\u2019t search right now. Check your connection and try again."}
+                  ? t('setup.discovery.errorRate')
+                  : t('setup.discovery.errorGeneric')}
           </h2>
           <div className="ui-row">
             {errorKind === 'key'
-              ? <Button variant="primary" onClick={onNeedKey}>Connect</Button>
-              : <Button variant="primary" onClick={() => void search()}>Try again</Button>}
-            <Button variant="secondary" onClick={onBack}>Back</Button>
+              ? <Button variant="primary" onClick={onNeedKey}>{t('setup.discovery.connect')}</Button>
+              : <Button variant="primary" onClick={() => void search()}>{t('common.tryAgain')}</Button>}
+            <Button variant="secondary" onClick={onBack}>{t('common.back')}</Button>
           </div>
           {error && errorKind !== 'key' && (
-            <Disclosure label="Details"><div className="ui-small ui-muted ui-mono">{error}</div></Disclosure>
+            <Disclosure label={t('setup.details')}><div className="ui-small ui-muted ui-mono">{error}</div></Disclosure>
           )}
         </div>
       )}

@@ -4,6 +4,7 @@
 
 import type { ExecutionConfig, UISchema, Workflow } from './ui-schema.js';
 import type { CapabilityDump } from './capability-dump.js';
+import type { LanguageSetting } from './languages.js';
 import type {
   FileAction,
   FileChanges,
@@ -129,11 +130,15 @@ export enum IPCChannel {
   ASSISTANT_PLAN = 'assistant:plan',
   ASSISTANT_END = 'assistant:end',
   ASSISTANT_BUILD = 'assistant:build',
+  ASSISTANT_DO = 'assistant:do',
   CREATIONS_LIST = 'creations:list',
   CREATIONS_OPEN = 'creations:open',
   CREATIONS_SHOW = 'creations:show',
   CREATIONS_REMOVE = 'creations:remove',
   CREATIONS_RENAME = 'creations:rename',
+  CREATIONS_ATTACH = 'creations:attach',
+  CREATIONS_BOUNDS = 'creations:bounds',
+  CREATIONS_DETACH = 'creations:detach',
 
   // Sign in with OpenRouter (OAuth PKCE; the key never crosses IPC)
   OPENROUTER_SIGN_IN_START = 'openrouter:signInStart',
@@ -329,6 +334,8 @@ export interface AppConfig {
   window?: WindowConfig;
   /** UI mode: 'simple' (default, new guided flow) or 'classic' (original interface) */
   uiMode?: 'simple' | 'classic';
+  /** Language for CLUI's screens and the voice assistant; unset or "system" follows the computer. */
+  language?: LanguageSetting;
 }
 
 export interface ConfigGetResponse {
@@ -347,6 +354,7 @@ export interface ConfigSetRequest {
   mockMode?: boolean;
   onboardingComplete?: boolean;
   uiMode?: 'simple' | 'classic';
+  language?: LanguageSetting;
 }
 
 export interface ValidateKeyRequest {

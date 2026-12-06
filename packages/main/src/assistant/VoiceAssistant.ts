@@ -1,13 +1,19 @@
+import type { AppLanguage } from '@gui-bridge/shared';
 import { randomUUID } from 'crypto';
 import type { AssistantPlan, AssistantPlanResponse, AssistantRoute, AssistantTurnRequest, AssistantTurnResponse } from '@gui-bridge/shared';
 import { VOICE_MODELS } from '../analyzer/models.js';
-import { ASSISTANT_GREETING, ASSISTANT_SYSTEM_PROMPT, BUILD_SYSTEM_PROMPT, NOTHING_HEARD, NOTHING_HEARD_AGAIN, PLAN_EXTRACTION_PROMPT, SPEECH_SYSTEM_PROMPT } from './prompt.js';
+import { greetingFor, withLanguage, ASSISTANT_SYSTEM_PROMPT, BUILD_SYSTEM_PROMPT, NOTHING_HEARD, NOTHING_HEARD_AGAIN, PLAN_EXTRACTION_PROMPT, SPEECH_SYSTEM_PROMPT, TASK_SYSTEM_PROMPT } from './prompt.js';
+import type { TaskAttachment } from './TaskFiles.js';
 
 const API = 'https://openrouter.ai/api/v1';
 const REQUEST_TIMEOUT_MS = 45_000;
 /** Making a whole page takes far longer than a spoken reply. */
 const BUILD_TIMEOUT_MS = 240_000;
 const BUILD_MAX_TOKENS = 24_000;
+const TASK_TIMEOUT_MS = 180_000;
+const TASK_MAX_TOKENS = 8_000;
+/** The longest answer to an "assistant" task that is kept. */
+export const MAX_TASK_ANSWER_CHARS = 40_000;
 
 export const MAX_AUDIO_BYTES = 8 * 1024 * 1024;
 export const MAX_TEXT_CHARS = 500;
@@ -237,6 +243,8 @@ export interface VoiceAssistantOptions {
   chatModel: string;
   fetcher?: FetchLike;
   now?: () => number;
+  /** The language CLUI is set to; read at each call so a change applies at once. */
+  language?: () => AppLanguage;
 }
 
 /**
@@ -254,6 +262,10 @@ export class VoiceAssistant {
     this.now = options.now ?? Date.now;
   }
 
+  private language(): AppLanguage {
+    return this.options.language?.() ?? 'en';
+  }
+
   end(sessionId: string): void {
     this.sessions.delete(sessionId);
   }
@@ -265,8 +277,9 @@ export class VoiceAssistant {
       // A new conversation replaces any earlier one.
       this.sessions.clear();
       const sessionId = randomUUID();
-      this.sessions.set(sessionId, { history: [{ role: 'assistant', content: ASSISTANT_GREETING }], lastUsed: this.now(), misses: 0, mode: 'speech' });
-      return { ok: true, sessionId, say: ASSISTANT_GREETING, speech: await this.greet() };
+      const greeting = greetingFor(this.language());
+      this.sessions.set(sessionId, { history: [{ role: 'assistant', content: greeting }], lastUsed: this.now(), misses: 0, mode: 'speech' });
+      return { ok: true, sessionId, say: greeting, speech: await this.greet(greeting) };
     }
 
     const session = this.sessions.get(input.sessionId);
@@ -347,7 +360,7 @@ export class VoiceAssistant {
       model: this.options.chatModel,
       max_tokens: BUILD_MAX_TOKENS,
       messages: [
-        { role: 'system', content: BUILD_SYSTEM_PROMPT },
+        { role: 'system', content: withLanguage(BUILD_SYSTEM_PROMPT, this.language()) },
         { role: 'user', content: `CONVERSATION\n${transcript}\n\nAGREED PLAN\n${plan.summary}\n${plan.steps.map((step) => `- ${step}`).join('\n')}` },
       ],
     }, BUILD_TIMEOUT_MS);
@@ -355,6 +368,64 @@ export class VoiceAssistant {
     const content = result.choices?.[0]?.message?.content;
     if (typeof content !== 'string' || !content.trim()) throw new Error('Nothing was made. Please try again.');
     return { title: plan.summary, raw: content };
+  }
+
+  /**
+   * The agreed "assistant" plan of a conversation, once any spoken turn has
+   * been worked out. Throws when the conversation has no such plan.
+   */
+  async taskPlan(sessionId: string): Promise<AssistantPlan> {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new Error('That conversation has ended. Start a new one.');
+    await session.pending;
+    if (session.analysis) await session.analysis;
+    const plan = session.proposedPlan;
+    if (!plan || plan.route !== 'assistant') throw new Error('There is nothing to do yet.');
+    return plan;
+  }
+
+  /**
+   * Carry out an "assistant" plan this conversation already showed. The task
+   * comes from the main-owned history and plan, never from the renderer; the
+   * files are the ones the person picked in CLUI's own dialog. Returns the
+   * model's answer as text, bounded in length.
+   */
+  async carryOut(sessionId: string, files: TaskAttachment[]): Promise<{ title: string; answer: string }> {
+    const plan = await this.taskPlan(sessionId);
+    const session = this.sessions.get(sessionId)!;
+    session.lastUsed = this.now();
+
+    const transcript = session.history
+      .map((message) => `${message.role === 'user' ? 'Person' : 'Assistant'}: ${message.content}`)
+      .join('\n');
+    const intro = `CONVERSATION\n${transcript}\n\nAGREED PLAN\n${plan.summary}\n${plan.steps.map((step) => `- ${step}`).join('\n')}`
+      + (files.length > 0 ? `\n\nFILES THE PERSON CHOSE: ${files.map((file) => file.name).join(', ')}` : '');
+    const parts: unknown[] = [{ type: 'text', text: intro }];
+    for (const file of files) {
+      if (file.kind === 'text') {
+        parts.push({ type: 'text', text: `FILE "${file.name}"${file.truncated ? ' (only the beginning, it is long)' : ''}\n<<<\n${file.text}\n>>>` });
+      } else if (file.kind === 'pdf') {
+        parts.push({ type: 'file', file: { filename: file.name, file_data: file.dataUrl } });
+      } else {
+        parts.push({ type: 'text', text: `PICTURE "${file.name}":` });
+        parts.push({ type: 'image_url', image_url: { url: file.dataUrl } });
+      }
+    }
+
+    const response = await this.post('/chat/completions', {
+      model: this.options.chatModel,
+      max_tokens: TASK_MAX_TOKENS,
+      messages: [
+        { role: 'system', content: withLanguage(TASK_SYSTEM_PROMPT, this.language()) },
+        { role: 'user', content: parts },
+      ],
+    }, TASK_TIMEOUT_MS);
+    const result = await response.json() as { choices?: Array<{ message?: { content?: unknown } }> };
+    const content = result.choices?.[0]?.message?.content;
+    if (typeof content !== 'string' || !content.trim()) throw new Error('Nothing came back. Please try again.');
+    // eslint-disable-next-line no-control-regex
+    const answer = content.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, MAX_TASK_ANSWER_CHARS);
+    return { title: plan.summary, answer };
   }
 
   /** The plan for the latest turn; waits for the analysis in speech mode. */
@@ -378,7 +449,7 @@ export class VoiceAssistant {
       audio: { voice: VOICE_MODELS.speechVoice, format: 'pcm16' },
       stream: true,
       messages: [
-        { role: 'system', content: SPEECH_SYSTEM_PROMPT },
+        { role: 'system', content: withLanguage(SPEECH_SYSTEM_PROMPT, this.language()) },
         ...session.history,
         { role: 'user', content: [{ type: 'input_audio', input_audio: { data: audio.data.toString('base64'), format: audio.format } }] },
       ],
@@ -410,7 +481,7 @@ export class VoiceAssistant {
       .map((message) => `${message.role === 'user' ? 'Person' : 'Assistant'}: ${message.content}`)
       .join('\n');
     const raw = await this.complete([
-      { role: 'system', content: PLAN_EXTRACTION_PROMPT },
+      { role: 'system', content: withLanguage(PLAN_EXTRACTION_PROMPT, this.language()) },
       { role: 'user', content: transcript },
     ]);
     const result = parsePlanAnalysis(raw);
@@ -421,7 +492,7 @@ export class VoiceAssistant {
   }
 
   /** The greeting in the speech model's voice, falling back to plain text-to-speech. */
-  private async greet(): Promise<Uint8Array | undefined> {
+  private async greet(greeting: string): Promise<Uint8Array | undefined> {
     try {
       const response = await this.post('/chat/completions', {
         model: VOICE_MODELS.speechToSpeech,
@@ -430,7 +501,7 @@ export class VoiceAssistant {
         stream: true,
         messages: [
           { role: 'system', content: 'Read the user\'s text aloud exactly as written, in a warm, calm voice. Say nothing else.' },
-          { role: 'user', content: ASSISTANT_GREETING },
+          { role: 'user', content: greeting },
         ],
       });
       const { pcm } = await readAudioStream(response);
@@ -438,7 +509,7 @@ export class VoiceAssistant {
     } catch {
       // Fall through to text-to-speech.
     }
-    return this.speakSafely(ASSISTANT_GREETING);
+    return this.speakSafely(greeting);
   }
 
   private dropIdleSessions(): void {
@@ -512,7 +583,7 @@ export class VoiceAssistant {
   }
 
   private think(history: Message[]): Promise<string> {
-    return this.complete([{ role: 'system', content: ASSISTANT_SYSTEM_PROMPT }, ...history]);
+    return this.complete([{ role: 'system', content: withLanguage(ASSISTANT_SYSTEM_PROMPT, this.language()) }, ...history]);
   }
 
   /** One JSON-mode completion from the user's chat model. */

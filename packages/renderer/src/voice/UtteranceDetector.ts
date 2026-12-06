@@ -33,7 +33,8 @@ export class UtteranceDetector {
     this.threshold = options.threshold ?? 0.02;
     this.noiseMultiplier = options.noiseMultiplier ?? 3;
     this.onsetMs = options.onsetMs ?? 120;
-    this.silenceMs = options.silenceMs ?? 900;
+    // People pause to think mid-sentence; a short pause must not cut them off.
+    this.silenceMs = options.silenceMs ?? 1600;
     this.minSpeechMs = options.minSpeechMs ?? 250;
   }
 

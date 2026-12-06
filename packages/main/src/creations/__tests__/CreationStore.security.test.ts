@@ -4,7 +4,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CREATION_CSP, CREATION_ID_PATTERN, CreationStore, MAX_CREATION_BYTES, prepareCreationPage } from '../CreationStore.js';
 import { VoiceAssistant } from '../../assistant/VoiceAssistant.js';
-import { BUILD_SYSTEM_PROMPT } from '../../assistant/prompt.js';
+import { BUILD_SYSTEM_PROMPT, withLanguage } from '../../assistant/prompt.js';
 
 const PAGE = '<!doctype html><html><head><title>Confetti</title></head><body><script>1</script></body></html>';
 
@@ -136,7 +136,7 @@ describe('VoiceAssistant.build', () => {
     expect(made).toEqual({ title: 'A page with confetti', raw: PAGE });
 
     const request = bodies[bodies.length - 1] as { messages: Array<{ role: string; content: string }> };
-    expect(request.messages[0]).toEqual({ role: 'system', content: BUILD_SYSTEM_PROMPT });
+    expect(request.messages[0]).toEqual({ role: 'system', content: withLanguage(BUILD_SYSTEM_PROMPT, 'en') });
     expect(request.messages[1].content).toContain('Person: a confetti page please');
     expect(request.messages[1].content).toContain('A page with confetti');
   });

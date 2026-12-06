@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { VoiceAssistant, parseAssistantReply, parsePlanAnalysis, parseTurnRequest, readAudioStream, wrapPcm16AsWav, MAX_AUDIO_BYTES } from '../VoiceAssistant.js';
-import { ASSISTANT_GREETING, ASSISTANT_SYSTEM_PROMPT, PLAN_EXTRACTION_PROMPT, SPEECH_SYSTEM_PROMPT } from '../prompt.js';
+import { ASSISTANT_GREETING, withLanguage, ASSISTANT_SYSTEM_PROMPT, PLAN_EXTRACTION_PROMPT, SPEECH_SYSTEM_PROMPT } from '../prompt.js';
 import { isMicrophoneRequestFromApp } from '../../ipc/security.js';
 
 const SESSION = '123e4567-e89b-42d3-a456-426614174000';
@@ -143,7 +143,7 @@ describe('VoiceAssistant', () => {
     const chat = calls.find((c) => c.path === '/chat/completions' && !c.body.stream)!;
     expect(chat.body.model).toBe('vendor/model');
     const messages = chat.body.messages as Array<{ role: string; content: string }>;
-    expect(messages[0]).toEqual({ role: 'system', content: ASSISTANT_SYSTEM_PROMPT });
+    expect(messages[0]).toEqual({ role: 'system', content: withLanguage(ASSISTANT_SYSTEM_PROMPT, 'en') });
     expect(messages.slice(1)).toEqual([
       { role: 'assistant', content: ASSISTANT_GREETING },
       { role: 'user', content: 'make my video smaller' },
@@ -355,13 +355,13 @@ describe('VoiceAssistant speech mode', () => {
     expect(speechCall.path).toBe('/chat/completions');
     expect(speechCall.body).toMatchObject({ model: 'openai/gpt-audio-mini', modalities: ['text', 'audio'], audio: { voice: 'alloy', format: 'pcm16' }, stream: true });
     const messages = speechCall.body.messages as Array<{ role: string; content: unknown }>;
-    expect(messages[0]).toEqual({ role: 'system', content: SPEECH_SYSTEM_PROMPT });
+    expect(messages[0]).toEqual({ role: 'system', content: withLanguage(SPEECH_SYSTEM_PROMPT, 'en') });
     expect(messages.at(-1)).toEqual({ role: 'user', content: [{ type: 'input_audio', input_audio: { data: WAV.data.toString('base64'), format: 'wav' } }] });
 
     const plan = await assistant.plan(sessionId!);
     expect(plan.plan?.route).toBe('tool');
     expect(plan.confirmed).toBeUndefined();
-    const extraction = calls.find((c) => (c.body.messages as Array<{ content: unknown }> | undefined)?.[0]?.content === PLAN_EXTRACTION_PROMPT)!;
+    const extraction = calls.find((c) => (c.body.messages as Array<{ content: unknown }> | undefined)?.[0]?.content === withLanguage(PLAN_EXTRACTION_PROMPT, 'en'))!;
     expect(extraction.body.model).toBe('vendor/model');
     expect((extraction.body.messages as Array<{ content: string }>)[1].content).toBe(
       `Assistant: ${ASSISTANT_GREETING}\nPerson: make my video smaller\nAssistant: A smaller video, got it. Shall I go ahead?`,
@@ -444,5 +444,14 @@ describe('isMicrophoneRequestFromApp', () => {
     ['notifications', audio, true],
   ] as const)('refuses %s %j (app window: %s)', (permission, details, isAppWindow) => {
     expect(isMicrophoneRequestFromApp(permission, details, isAppWindow)).toBe(false);
+  });
+});
+
+describe('VoiceAssistant language', () => {
+  it('appends the app language to the prompt and leaves no gap for a different one', async () => {
+    const { withLanguage, greetingFor } = await import('../prompt.js');
+    expect(withLanguage('X', 'de')).toContain('CONVERSATION LANGUAGE: German');
+    expect(greetingFor('de')).toMatch(/^Hallo/);
+    expect(greetingFor('ar')).not.toBe(greetingFor('en'));
   });
 });

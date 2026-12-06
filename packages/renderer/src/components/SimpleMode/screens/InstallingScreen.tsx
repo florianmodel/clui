@@ -2,10 +2,11 @@ import { useState, useEffect, useRef } from 'react';
 import type { InstallProgressEvent, SearchResult } from '@gui-bridge/shared';
 import { Button, Disclosure, Icon, LogBox, Notice, Progress } from '../../ui/index.js';
 import { isCancelMessage, isMissingKeyError } from './flowUtils.js';
+import { useT, type MessageKey } from '../../../i18n/index.js';
 import './ProjectFlow.css';
 
 /** Four steps the user sees; each real install stage belongs to one of them. */
-const STEPS = ['Download', 'Check it works', 'Prepare your screen', 'Ready'] as const;
+const STEPS: MessageKey[] = ['setup.install.stepDownload', 'setup.install.stepCheck', 'setup.install.stepScreen', 'setup.install.stepReady'];
 
 const STAGE_STEP: Record<string, number> = {
   cloning: 0, detecting: 0, registry: 0, installing: 0,
@@ -14,16 +15,16 @@ const STAGE_STEP: Record<string, number> = {
   complete: 3,
 };
 
-const STAGE_SENTENCE: Record<string, string> = {
-  cloning: 'Downloading it to this Mac.',
-  detecting: 'Looking at what it needs.',
-  registry: 'Looking at what it needs.',
-  installing: 'Getting it ready to use.',
-  building: 'Checking that it works on this Mac.',
-  analyzing: 'Learning what it can do.',
-  generating: 'Building a simple screen for it.',
-  verifying: 'Making sure the screen works.',
-  complete: 'Ready to use.',
+const STAGE_SENTENCE: Record<string, MessageKey> = {
+  cloning: 'setup.install.stageCloning',
+  detecting: 'setup.install.stageLooking',
+  registry: 'setup.install.stageLooking',
+  installing: 'setup.install.stageInstalling',
+  building: 'setup.install.stageBuilding',
+  analyzing: 'setup.install.stageAnalyzing',
+  generating: 'setup.install.stageGenerating',
+  verifying: 'setup.install.stageVerifying',
+  complete: 'setup.install.stageComplete',
 };
 
 const STAGE_PROGRESS: Record<string, number> = {
@@ -38,21 +39,24 @@ interface Props {
   searchResult?: SearchResult;
   /** What the person asked for; helps the setup build the right job. */
   intent?: string;
+  /** What the person wants, in their words. When set, the screen talks about that, not the tool. */
+  goal?: string;
   onComplete: (projectId: string) => void;
   onBack: () => void;
   onNeedKey: () => void;
 }
 
-function formatElapsed(seconds: number): string {
+function formatElapsed(seconds: number, t: ReturnType<typeof useT>): string {
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
-  return m > 0 ? `${m}:${String(s).padStart(2, '0')}` : `${s}s`;
+  return m > 0 ? `${m}:${String(s).padStart(2, '0')}` : t('setup.install.seconds', { seconds: s });
 }
 
-export function InstallingScreen({ owner, repo, projectName, searchResult, intent, onComplete, onBack, onNeedKey }: Props) {
+export function InstallingScreen({ owner, repo, projectName, searchResult, intent, goal, onComplete, onBack, onNeedKey }: Props) {
+  const t = useT();
   const projectId = `${owner}--${repo}`;
   const [stage, setStage] = useState<string>('cloning');
-  const [message, setMessage] = useState('Starting…');
+  const [message, setMessage] = useState(() => t('setup.install.starting'));
   const [failure, setFailure] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [logLines, setLogLines] = useState<string[]>([]);
@@ -72,7 +76,7 @@ export function InstallingScreen({ owner, repo, projectName, searchResult, inten
     setModelPercent(null);
     setStage('cloning');
     setElapsed(0);
-    setLogLines([`[${new Date().toLocaleTimeString()}] Starting setup for ${owner}/${repo}`]);
+    setLogLines([`[${new Date().toLocaleTimeString()}] ${t('setup.install.logStart', { name: `${owner}/${repo}` })}`]);
     let completeTimer: ReturnType<typeof setTimeout> | undefined;
     let finished = false;
     const startedAt = Date.now();
@@ -106,7 +110,7 @@ export function InstallingScreen({ owner, repo, projectName, searchResult, inten
     }).then((res) => {
       const r = res as { ok?: boolean; error?: string } | undefined;
       if (r && r.ok === false && r.error) fail(r.error);
-    }).catch((err) => fail(err instanceof Error ? err.message : 'Setup failed'));
+    }).catch((err) => fail(err instanceof Error ? err.message : t('setup.install.failed')));
 
     const cleanup = window.electronAPI.on.installProgress((event: InstallProgressEvent) => {
       if (event.projectId !== projectId) return;
@@ -161,22 +165,25 @@ export function InstallingScreen({ owner, repo, projectName, searchResult, inten
     <div className="ui-page ui-page--narrow">
       {failure !== null ? (
         <>
-          <h1 className="ui-h1">Couldn&rsquo;t set up {projectName}</h1>
+          <h1 className="ui-h1">{goal ? t('setup.install.failTitleGoal') : t('setup.install.failTitle', { name: projectName })}</h1>
           <Notice tone="danger">
             {isMissingKeyError(failure)
-              ? 'CLUI needs to connect to AI to finish this. Connect it, then try again.'
-              : "Setup didn\u2019t finish. Try again, or go back and pick a different tool."}
+              ? t('setup.install.needKey')
+              : goal
+                ? t('setup.install.failGoal')
+                : t('setup.install.failTool')}
           </Notice>
           <div className="ui-row">
-            <Button variant="primary" onClick={() => setAttempt((v) => v + 1)}>Try again</Button>
-            <Button variant="secondary" onClick={onBack}>Back</Button>
+            <Button variant="primary" onClick={() => setAttempt((v) => v + 1)}>{t('common.tryAgain')}</Button>
+            <Button variant="secondary" onClick={onBack}>{t('common.back')}</Button>
           </div>
         </>
       ) : (
         <>
-          <h1 className="ui-h1">{isComplete ? 'Ready' : `Setting up ${projectName}`}</h1>
-          <p className="ui-lead" role="status">{STAGE_SENTENCE[stage] ?? 'Working on it.'}</p>
-          <Progress value={progress} label="Setup progress" />
+          <h1 className="ui-h1">{isComplete ? t('setup.install.ready') : goal ? t('setup.install.titleGoal') : t('setup.install.title', { name: projectName })}</h1>
+          {goal && !isComplete && <p className="ui-muted">{goal.trim().replace(/[.!]+$/, '')}</p>}
+          <p className="ui-lead" role="status">{STAGE_SENTENCE[stage] ? t(STAGE_SENTENCE[stage]) : t('setup.install.working')}</p>
+          <Progress value={progress} label={t('setup.install.progressLabel')} />
 
           <ol className="pf-steps">
             {STEPS.map((label, i) => {
@@ -185,8 +192,8 @@ export function InstallingScreen({ owner, repo, projectName, searchResult, inten
               return (
                 <li key={label} className={`pf-step ${done ? 'pf-step--done' : ''} ${active ? 'pf-step--active' : ''}`} aria-current={active ? 'step' : undefined}>
                   <span className="pf-step__mark">{done && <Icon name="check" size={12} />}</span>
-                  <span>{label}</span>
-                  <span className="ui-sr-only">{done ? ' (done)' : active ? ' (in progress)' : ''}</span>
+                  <span>{t(label)}</span>
+                  <span className="ui-sr-only">{done ? ` ${t('setup.install.stepDone')}` : active ? ` ${t('setup.install.stepActive')}` : ''}</span>
                 </li>
               );
             })}
@@ -194,25 +201,25 @@ export function InstallingScreen({ owner, repo, projectName, searchResult, inten
 
           {!isComplete && (
             <div className="ui-row">
-              <span className="ui-muted ui-small">Elapsed {formatElapsed(elapsed)}</span>
+              <span className="ui-muted ui-small">{t('setup.install.elapsed', { time: formatElapsed(elapsed, t) })}</span>
               <span style={{ flex: 1 }} />
               <Button variant="secondary" size="sm" onClick={() => void cancelInstallation()} loading={isCanceling}>
-                Cancel
+                {t('common.cancel')}
               </Button>
             </div>
           )}
-          {cancelFailed && <Notice>This can&rsquo;t be cancelled right now. It will be possible again in a moment.</Notice>}
+          {cancelFailed && <Notice>{t('setup.install.cantCancel')}</Notice>}
           {modelPercent !== null && stage === 'installing' && (
-            <p className="ui-muted ui-small">Large downloads can take several minutes. Setup continues as long as data is arriving.</p>
+            <p className="ui-muted ui-small">{t('setup.install.largeDownload')}</p>
           )}
         </>
       )}
 
-      <Disclosure label="Details">
+      <Disclosure label={t('setup.details')}>
         <div className="ui-stack">
           <div className="ui-row" style={{ justifyContent: 'space-between' }}>
             <span className="ui-small ui-muted">{failure ?? message}</span>
-            <Button variant="ghost" size="sm" icon="copy" onClick={() => void window.electronAPI.clipboard.write(logLines.join('\n'))}>Copy</Button>
+            <Button variant="ghost" size="sm" icon="copy" onClick={() => void window.electronAPI.clipboard.write(logLines.join('\n'))}>{t('setup.copy')}</Button>
           </div>
           <LogBox lines={logLines} />
         </div>

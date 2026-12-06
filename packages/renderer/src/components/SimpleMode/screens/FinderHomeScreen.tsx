@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { RecentFolder, RecentFile } from '@gui-bridge/shared';
 import { BackButton, Button, Icon, Notice, iconForText } from '../../ui/index.js';
 import type { IconName } from '../../ui/index.js';
+import { useT } from '../../../i18n/index.js';
 import './Finder.css';
 
 interface Props {
@@ -35,6 +36,7 @@ function toItems(folders: RecentFolder[], files: RecentFile[]): RecentItem[] {
 }
 
 export function FinderHomeScreen({ onOpenFolder, onOpenFile, onBack }: Props) {
+  const t = useT();
   const [folders, setFolders] = useState<RecentFolder[]>([]);
   const [files, setFiles] = useState<RecentFile[]>([]);
   const [loading, setLoading] = useState(true);
@@ -52,7 +54,7 @@ export function FinderHomeScreen({ onOpenFolder, onOpenFile, onBack }: Props) {
         setFolders(f.recents);
         setFiles(g.recents);
       } catch {
-        if (alive) setError('CLUI could not load your recent items. You can still choose a file or folder below.');
+        if (alive) setError(t('jobs.finder.recentsFailed'));
       } finally {
         if (alive) setLoading(false);
       }
@@ -65,38 +67,38 @@ export function FinderHomeScreen({ onOpenFolder, onOpenFile, onBack }: Props) {
   async function pick(kind: 'file' | 'folder') {
     try {
       const result = await window.electronAPI.files.pick({
-        title: kind === 'file' ? 'Choose file' : 'Choose folder',
+        title: kind === 'file' ? t('jobs.finder.pickFileTitle') : t('jobs.finder.pickFolderTitle'),
         properties: [kind === 'file' ? 'openFile' : 'openDirectory'],
       });
       if (result.canceled || !result.filePaths[0]) return;
       if (kind === 'file') onOpenFile(result.filePaths[0]);
       else onOpenFolder(result.filePaths[0]);
     } catch {
-      setError('CLUI could not open the picker. Please try again.');
+      setError(t('jobs.finder.pickerFailed'));
     }
   }
 
   return (
     <div className="ui-page ui-page--narrow">
-      <BackButton onClick={onBack} label="Home" />
+      <BackButton onClick={onBack} label={t('jobs.finder.home')} />
       <div className="ui-stack" style={{ gap: 8 }}>
-        <h1 className="ui-h1">Start from a file or folder</h1>
-        <p className="ui-lead">CLUI will explain what it sees and suggest things you can do with it.</p>
+        <h1 className="ui-h1">{t('jobs.finder.title')}</h1>
+        <p className="ui-lead">{t('jobs.finder.lead')}</p>
       </div>
 
       <div className="finder-pick">
-        <Button icon="file" onClick={() => void pick('file')}>Choose a file…</Button>
-        <Button icon="folder" onClick={() => void pick('folder')}>Choose a folder…</Button>
+        <Button icon="file" onClick={() => void pick('file')}>{t('jobs.finder.chooseFile')}</Button>
+        <Button icon="folder" onClick={() => void pick('folder')}>{t('jobs.finder.chooseFolder')}</Button>
       </div>
 
       {error && <Notice tone="danger">{error}</Notice>}
 
       <section className="ui-stack" aria-labelledby="finder-recent">
-        <h2 id="finder-recent" className="ui-label">Recent</h2>
+        <h2 id="finder-recent" className="ui-label">{t('jobs.recent')}</h2>
         {loading ? (
-          <div className="ui-row ui-muted ui-small" role="status"><span className="ui-spinner" aria-hidden /> Loading…</div>
+          <div className="ui-row ui-muted ui-small" role="status"><span className="ui-spinner" aria-hidden /> {t('jobs.finder.loading')}</div>
         ) : items.length === 0 ? (
-          <p className="ui-muted ui-small">Nothing here yet.</p>
+          <p className="ui-muted ui-small">{t('jobs.finder.empty')}</p>
         ) : (
           <div className="ui-stack" style={{ gap: 8 }}>
             {items.map((item) => (

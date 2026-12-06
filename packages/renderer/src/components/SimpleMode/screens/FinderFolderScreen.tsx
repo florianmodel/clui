@@ -10,6 +10,7 @@ import type {
 import { friendlyProjectName } from '@gui-bridge/shared';
 import { BackButton, Button, Disclosure, Icon, Notice, iconForText } from '../../ui/index.js';
 import { FolderRunPanel } from './finder/FolderRunPanel.js';
+import { useT, type MessageKey } from '../../../i18n/index.js';
 import './Finder.css';
 
 interface Props {
@@ -19,16 +20,17 @@ interface Props {
   onInstall: (owner: string, repo: string, name: string) => void;
 }
 
-const KIND_LABEL: Record<FolderContext['kind'], string> = {
-  node: 'Web project',
-  python: 'Code project (Python)',
-  rust: 'Code project (Rust)',
-  'media-heavy': 'Photos and media',
-  mixed: 'Mixed project',
-  unknown: 'Folder',
+const KIND_LABEL: Record<FolderContext['kind'], MessageKey> = {
+  node: 'jobs.folder.kind.node',
+  python: 'jobs.folder.kind.python',
+  rust: 'jobs.folder.kind.rust',
+  'media-heavy': 'jobs.folder.kind.media',
+  mixed: 'jobs.folder.kind.mixed',
+  unknown: 'jobs.folder.kind.unknown',
 };
 
 export function FinderFolderScreen({ folderPath, onBack, onOpenProject, onInstall }: Props) {
+  const t = useT();
   const [context, setContext] = useState<FolderContext | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -47,12 +49,12 @@ export function FinderFolderScreen({ folderPath, onBack, onOpenProject, onInstal
     try {
       const result = await window.electronAPI.folder.scan({ folderPath });
       if (!result.ok || !result.context) {
-        if (!quiet) { setContext(null); setError('CLUI could not read this folder.'); setErrorDetail(result.error ?? null); }
+        if (!quiet) { setContext(null); setError(t('jobs.folder.readFailed')); setErrorDetail(result.error ?? null); }
       } else {
         setContext(result.context);
       }
     } catch {
-      if (!quiet) { setContext(null); setError('CLUI could not read this folder.'); }
+      if (!quiet) { setContext(null); setError(t('jobs.folder.readFailed')); }
     } finally {
       if (!quiet) setLoading(false);
     }
@@ -77,8 +79,8 @@ export function FinderFolderScreen({ folderPath, onBack, onOpenProject, onInstal
       runIdRef.current = undefined;
       const ok = !event.canceled && event.exitCode === 0;
       setRunState((prev) => ({ ...prev, status: event.canceled ? 'stopped' : ok ? 'success' : 'error' }));
-      setRunMessage(event.canceled ? 'Stopped.' : ok ? 'Finished.' : "That didn't work.");
-      setFailureDetail(ok || event.canceled ? null : [event.error, `Exit code ${event.exitCode}`].filter(Boolean).join('\n'));
+      setRunMessage(event.canceled ? t('jobs.folder.stopped') : ok ? t('jobs.folder.finished') : t('jobs.folder.didntWork'));
+      setFailureDetail(ok || event.canceled ? null : [event.error, t('jobs.folder.exitCode', { code: String(event.exitCode) })].filter(Boolean).join('\n'));
       void loadContext(true);
     });
     return () => {
@@ -118,27 +120,27 @@ export function FinderFolderScreen({ folderPath, onBack, onOpenProject, onInstal
       const result = await window.electronAPI.folder.run({ folderPath, actionId: action.id });
       if (!result.ok || !result.runId) {
         setRunState({ status: 'error', actionId: action.id, detectedUrls: [] });
-        setRunMessage("That didn't work.");
-        setFailureDetail(result.error ?? 'The action could not start.');
+        setRunMessage(t('jobs.folder.didntWork'));
+        setFailureDetail(result.error ?? t('jobs.folder.couldNotStart'));
         return;
       }
       runIdRef.current = result.runId;
     } catch {
       setRunState({ status: 'error', actionId: action.id, detectedUrls: [] });
-      setRunMessage("That didn't work.");
-      setFailureDetail('The action could not start.');
+      setRunMessage(t('jobs.folder.didntWork'));
+      setFailureDetail(t('jobs.folder.couldNotStart'));
     }
   }
 
   async function openUrl(url: string) {
-    try { await window.electronAPI.app.openExternal(url); } catch { setNotice('CLUI could not open that link.'); }
+    try { await window.electronAPI.app.openExternal(url); } catch { setNotice(t('jobs.folder.linkFailed')); }
   }
 
   if (loading) {
     return (
       <div className="ui-page ui-page--narrow">
         <BackButton onClick={onBack} />
-        <div className="ui-row ui-muted" role="status"><span className="ui-spinner" aria-hidden /> Looking at this folder…</div>
+        <div className="ui-row ui-muted" role="status"><span className="ui-spinner" aria-hidden /> {t('jobs.folder.looking')}</div>
       </div>
     );
   }
@@ -147,9 +149,9 @@ export function FinderFolderScreen({ folderPath, onBack, onOpenProject, onInstal
     return (
       <div className="ui-page ui-page--narrow">
         <BackButton onClick={onBack} />
-        <h1 className="ui-h2">CLUI couldn&apos;t read this folder</h1>
-        <Notice tone="danger">Check that the folder still exists and that CLUI is allowed to open it, then try choosing it again.</Notice>
-        {errorDetail && <Disclosure label="Details"><p className="ui-small ui-muted ui-mono">{errorDetail}</p></Disclosure>}
+        <h1 className="ui-h2">{t('jobs.folder.cantReadTitle')}</h1>
+        <Notice tone="danger">{t('jobs.folder.cantReadHelp')}</Notice>
+        {errorDetail && <Disclosure label={t('jobs.details')}><p className="ui-small ui-muted ui-mono">{errorDetail}</p></Disclosure>}
       </div>
     );
   }
@@ -165,12 +167,12 @@ export function FinderFolderScreen({ folderPath, onBack, onOpenProject, onInstal
         <Icon name="folder" size={28} className="finder-header__icon" />
         <div className="finder-header__text">
           <h1 className="ui-h1 finder-header__name" title={context.folderPath}>{context.folderName}</h1>
-          <p className="ui-muted ui-small">{KIND_LABEL[context.kind]}</p>
+          <p className="ui-muted ui-small">{t(KIND_LABEL[context.kind])}</p>
         </div>
       </header>
 
       <section className="finder-section" aria-labelledby="finder-sees">
-        <h2 id="finder-sees" className="ui-h3">What CLUI sees</h2>
+        <h2 id="finder-sees" className="ui-h3">{t('jobs.finder.sees')}</h2>
         <p>{context.summary}</p>
         {context.details && <p className="ui-muted ui-small">{context.details}</p>}
       </section>
@@ -178,7 +180,7 @@ export function FinderFolderScreen({ folderPath, onBack, onOpenProject, onInstal
       {notice && <Notice tone="danger">{notice}</Notice>}
 
       <section className="finder-section" aria-labelledby="finder-do">
-        <h2 id="finder-do" className="ui-h3">What you can do here</h2>
+        <h2 id="finder-do" className="ui-h3">{t('jobs.folder.whatToDo')}</h2>
         {primaryAction ? (
           <>
             <div className="finder-suggest">
@@ -190,7 +192,7 @@ export function FinderFolderScreen({ folderPath, onBack, onOpenProject, onInstal
               {primaryAction.description && <p className="finder-suggest__desc">{primaryAction.description}</p>}
             </div>
             {moreActions.length > 0 && (
-              <Disclosure label="More actions">
+              <Disclosure label={t('jobs.folder.moreActions')}>
                 <div className="ui-stack" style={{ gap: 8 }}>
                   {moreActions.map((action) => (
                     <button
@@ -212,7 +214,7 @@ export function FinderFolderScreen({ folderPath, onBack, onOpenProject, onInstal
             )}
           </>
         ) : (
-          <p className="ui-muted ui-small">CLUI doesn&apos;t have a confident suggestion for this folder yet.</p>
+          <p className="ui-muted ui-small">{t('jobs.folder.noSuggestion')}</p>
         )}
       </section>
 
@@ -229,8 +231,8 @@ export function FinderFolderScreen({ folderPath, onBack, onOpenProject, onInstal
       )}
 
       {context.actions.some((a) => a.commandPreview) && (
-        <Disclosure label="Details">
-          <p className="ui-muted ui-small">Location: <span className="ui-mono">{context.folderPath}</span></p>
+        <Disclosure label={t('jobs.details')}>
+          <p className="ui-muted ui-small">{t('jobs.folder.locationLabel')} <span className="ui-mono">{context.folderPath}</span></p>
           {context.actions.filter((a) => a.commandPreview).map((a) => (
             <div key={a.id}>
               <div className="finder-meta__title">{a.label}</div>

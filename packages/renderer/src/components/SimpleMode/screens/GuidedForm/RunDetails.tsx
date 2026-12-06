@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ExecPreviewResponse, Workflow } from '@gui-bridge/shared';
+import { useT } from '../../../../i18n/index.js';
 
 interface Props {
   workflow: Workflow;
@@ -17,6 +18,7 @@ interface Props {
  * resolves it. Clicking the job's button is the confirmation.
  */
 export function RunDetails({ workflow, values, dockerImage, dockerfilePath, projectId, ready }: Props) {
+  const t = useT();
   const [preview, setPreview] = useState<ExecPreviewResponse | null>(null);
   const [open, setOpen] = useState(false);
 
@@ -35,7 +37,7 @@ export function RunDetails({ workflow, values, dockerImage, dockerfilePath, proj
     return () => { live = false; clearTimeout(timer); };
   }, [ready, workflow, values, dockerImage, dockerfilePath, projectId]);
 
-  const summary = preview?.summary ?? 'Saved to your Desktop';
+  const summary = preview?.summary ?? t('jobs.runDetails.savedToDesktop');
 
   return (
     <div className="gf-details">
@@ -43,17 +45,17 @@ export function RunDetails({ workflow, values, dockerImage, dockerfilePath, proj
         <span className="gf-saved">{summary}</span>
         {preview?.command && (
           <button type="button" className="gf-details__toggle" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-            {open ? 'Hide details' : 'Details'}
+            {open ? t('jobs.runDetails.hide') : t('jobs.details')}
           </button>
         )}
       </div>
       {open && preview?.command && (
         <div className="gf-details__body">
           <pre className="ui-mono gf-details__cmd">{preview.command}</pre>
-          {(preview.reads?.length ?? 0) > 0 && <div className="gf-details__line">Reads: {preview.reads!.join(', ')}</div>}
-          {(preview.writes?.length ?? 0) > 0 && <div className="gf-details__line">Saves to: {preview.writes!.join(', ')}</div>}
-          {preview.network && <div className="gf-details__line">This job can use the internet while it runs.</div>}
-          {preview.needsConfirm && <div className="gf-details__line">This uses powerful commands, so CLUI asks once more before it runs.</div>}
+          {(preview.reads?.length ?? 0) > 0 && <div className="gf-details__line">{t('jobs.runDetails.reads', { paths: preview.reads!.join(', ') })}</div>}
+          {(preview.writes?.length ?? 0) > 0 && <div className="gf-details__line">{t('jobs.runDetails.writes', { paths: preview.writes!.join(', ') })}</div>}
+          {preview.network && <div className="gf-details__line">{t('jobs.runDetails.network')}</div>}
+          {preview.needsConfirm && <div className="gf-details__line">{t('jobs.runDetails.needsConfirm')}</div>}
         </div>
       )}
     </div>

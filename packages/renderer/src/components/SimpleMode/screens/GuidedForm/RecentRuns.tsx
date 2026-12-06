@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { RunRecord } from '@gui-bridge/shared';
 import { Button } from '../../../ui/index.js';
+import { getLanguage, t, useT } from '../../../../i18n/index.js';
 
 const MAX_SHOWN = 5;
 
@@ -9,24 +10,28 @@ function baseName(p: string): string {
 }
 
 export function relativeTime(iso: string, now = Date.now()): string {
-  const t = Date.parse(iso);
-  if (Number.isNaN(t)) return '';
-  const s = Math.max(0, Math.round((now - t) / 1000));
-  if (s < 45) return 'Just now';
+  const time = Date.parse(iso);
+  if (Number.isNaN(time)) return '';
+  const s = Math.max(0, Math.round((now - time) / 1000));
+  if (s < 45) return t('jobs.recent.justNow');
+  const language = getLanguage();
+  const rtf = new Intl.RelativeTimeFormat(language, { numeric: 'auto' });
+  // Shown on its own line, so "yesterday" starts with a capital where the language has one.
+  const own = (text: string) => text.charAt(0).toLocaleUpperCase(language) + text.slice(1);
   const m = Math.round(s / 60);
-  if (m < 60) return m === 1 ? '1 minute ago' : `${m} minutes ago`;
+  if (m < 60) return own(rtf.format(-m, 'minute'));
   const h = Math.round(m / 60);
-  if (h < 24) return h === 1 ? '1 hour ago' : `${h} hours ago`;
+  if (h < 24) return own(rtf.format(-h, 'hour'));
   const d = Math.round(h / 24);
-  if (d < 30) return d === 1 ? 'Yesterday' : `${d} days ago`;
-  return new Date(t).toLocaleDateString();
+  if (d < 30) return own(rtf.format(-d, 'day'));
+  return new Date(time).toLocaleDateString(language);
 }
 
 function resultLabel(run: RunRecord): string {
-  if (!run.success) return "Didn't finish";
-  if (run.outputFiles.length === 0) return 'Finished';
+  if (!run.success) return t('jobs.recent.didntFinish');
+  if (run.outputFiles.length === 0) return t('jobs.recent.finished');
   const first = baseName(run.outputFiles[0]);
-  return run.outputFiles.length > 1 ? `${first} and ${run.outputFiles.length - 1} more` : first;
+  return run.outputFiles.length > 1 ? t('jobs.recent.andMore', { name: first, count: run.outputFiles.length - 1 }) : first;
 }
 
 interface Props {
@@ -38,6 +43,8 @@ interface Props {
 
 /** The last few runs of this job, with "Open" and "Do it again". Hidden when there is none. */
 export function RecentRuns({ projectId, workflowId, onRedo }: Props) {
+  // Re-render with the shown language; the labels below come from the standalone t().
+  const tr = useT();
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [existing, setExisting] = useState<Record<string, boolean>>({});
 
@@ -61,7 +68,7 @@ export function RecentRuns({ projectId, workflowId, onRedo }: Props) {
 
   return (
     <section className="gf-recent" aria-labelledby="gf-recent-title">
-      <h2 className="ui-label" id="gf-recent-title">Recent</h2>
+      <h2 className="ui-label" id="gf-recent-title">{tr('jobs.recent')}</h2>
       <ul className="gf-recent__list">
         {runs.map((run) => (
           <li key={run.id} className="gf-recent__item">
@@ -70,10 +77,10 @@ export function RecentRuns({ projectId, workflowId, onRedo }: Props) {
               <div className="ui-small ui-muted">{relativeTime(run.startedAt)}</div>
             </div>
             {run.success && existing[run.id] && (
-              <Button variant="ghost" size="sm" onClick={() => void window.electronAPI.files.open(run.outputFiles[0])}>Open</Button>
+              <Button variant="ghost" size="sm" onClick={() => void window.electronAPI.files.open(run.outputFiles[0])}>{tr('jobs.open')}</Button>
             )}
             {run.inputs && (
-              <Button variant="secondary" size="sm" onClick={() => onRedo(run.inputs!)}>Do it again</Button>
+              <Button variant="secondary" size="sm" onClick={() => onRedo(run.inputs!)}>{tr('jobs.recent.again')}</Button>
             )}
           </li>
         ))}

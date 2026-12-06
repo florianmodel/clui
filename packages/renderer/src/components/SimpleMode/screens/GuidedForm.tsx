@@ -2,13 +2,14 @@ import { useState, useEffect, useRef } from 'react';
 import type { UISchema, Step, ExecLogEvent, ExecCompleteEvent } from '@gui-bridge/shared';
 import { buildCommand } from '@gui-bridge/shared';
 import { BackButton, Button, Disclosure, Notice } from '../../ui/index.js';
-import { fileNoun } from '../components/DragDropFile.js';
+import { fileKind } from '../components/DragDropFile.js';
 import { StepField } from './GuidedForm/StepField.js';
 import { RunDetails } from './GuidedForm/RunDetails.js';
 import { numberProblem, rangeView } from './GuidedForm/numberRange.js';
 import { jobTitle } from '../things.js';
 import { RunningPanel, LogDetails } from './GuidedForm/RunPanels.js';
 import { RecentRuns } from './GuidedForm/RecentRuns.js';
+import { useT, type MessageKey } from '../../../i18n/index.js';
 import './GuidedForm/GuidedForm.css';
 
 interface Props {
@@ -42,6 +43,11 @@ const MAX_AUTO_FIXES = 2;
 
 const KEY_ERROR = /api key|key (is )?(missing|not set)|add one in settings|no key/i;
 
+/** "Add a video to continue" etc., keyed by the kind of file the step accepts. */
+const ADD_FILE_KEY: Record<string, MessageKey> = {
+  video: 'jobs.form.addVideo', audio: 'jobs.form.addAudio', image: 'jobs.form.addImage', document: 'jobs.form.addDocument',
+};
+
 function initValues(workflow: Workflow, initialValues?: Record<string, unknown>): Record<string, unknown> {
   const values: Record<string, unknown> = {};
   for (const step of workflow.steps ?? []) {
@@ -67,6 +73,7 @@ function applyFix(wf: Workflow, execute: FixedExecute): Workflow {
 }
 
 export function GuidedForm({ schema, projectId, workflowId, initialValues, contextHint, onResult, onBack, onNeedKey, onRunningChange }: Props) {
+  const t = useT();
   const workflow = schema.workflows.find((w) => w.id === workflowId) ?? schema.workflows[0];
 
   const [values, setValues] = useState<Record<string, unknown>>(() => initValues(workflow, initialValues));
@@ -154,9 +161,9 @@ export function GuidedForm({ schema, projectId, workflowId, initialValues, conte
   const badNumber = visible.find((s) => s.type === 'number' && !rangeView(s) && numberProblem(values[s.id], s));
   const disabledReason = missing
     ? isFileStep(missing)
-      ? missing.type === 'directory_input' ? 'Choose a folder to continue' : `Add ${fileNoun(missing.accept)} to continue`
-      : `Fill in “${jobTitle(missing.label)}” to continue`
-    : badNumber ? `Check “${jobTitle(badNumber.label)}” to continue` : null;
+      ? missing.type === 'directory_input' ? t('jobs.form.chooseFolder') : t(ADD_FILE_KEY[fileKind(missing.accept) ?? ''] ?? 'jobs.form.addFile')
+      : t('jobs.form.fillIn', { field: jobTitle(missing.label) })
+    : badNumber ? t('jobs.form.check', { field: jobTitle(badNumber.label) }) : null;
 
   const title = jobTitle(workflow.name);
 
@@ -229,7 +236,7 @@ export function GuidedForm({ schema, projectId, workflowId, initialValues, conte
         setRunState('idle'); // the person's own Stop is not an error
       } else {
         setRunState('error');
-        setRunError(event.error ?? 'The job stopped before it finished.');
+        setRunError(event.error ?? t('jobs.run.stoppedEarly'));
       }
     };
 
@@ -258,7 +265,7 @@ export function GuidedForm({ schema, projectId, workflowId, initialValues, conte
         setRepairMsg('');
         if (res.canceled) { setRunState('idle'); return; }
         setRunState('error');
-        setRunError(res.error ?? 'The job could not start.');
+        setRunError(res.error ?? t('jobs.run.couldNotStart'));
         return;
       }
       runId = res.runId;
@@ -303,18 +310,18 @@ export function GuidedForm({ schema, projectId, workflowId, initialValues, conte
       if (!res.ok || !res.execute) {
         if (KEY_ERROR.test(res.error ?? '')) { setAiReady(false); setFixStatus('idle'); if (manual) onNeedKey(); return; }
         setFixStatus('done');
-        setFixMsg("CLUI couldn't find a fix this time.");
+        setFixMsg(t('jobs.fix.notFound'));
         return;
       }
       setCurrentWorkflow(applyFix(currentWorkflow, res.execute));
       setFixedJob(true);
       setFixStatus('done');
-      setFixMsg('CLUI changed how this runs. Try again.');
+      setFixMsg(t('jobs.fix.changed'));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (KEY_ERROR.test(msg)) { setAiReady(false); setFixStatus('idle'); if (manual) onNeedKey(); return; }
       setFixStatus('done');
-      setFixMsg("CLUI couldn't find a fix this time.");
+      setFixMsg(t('jobs.fix.notFound'));
     }
   }
 
@@ -345,7 +352,7 @@ export function GuidedForm({ schema, projectId, workflowId, initialValues, conte
       stopTimer();
       detach();
       setRunState('idle');
-      setStopNotice("CLUI couldn't confirm it stopped.");
+      setStopNotice(t('jobs.run.stopUnconfirmed'));
     }, STOP_CONFIRM_MS);
   }
 
@@ -366,7 +373,7 @@ export function GuidedForm({ schema, projectId, workflowId, initialValues, conte
       <header className="gf-head">
         <h1 className="ui-h1">{title}</h1>
         {workflow.description && <p className="ui-lead">{workflow.description}</p>}
-        <div className="gf-uses">Uses {schema.projectName}{tested ? ' · Tested on a sample file' : ''}</div>
+        <div className="gf-uses">{t('jobs.form.uses', { tool: schema.projectName })}{tested ? ` · ${t('jobs.form.tested')}` : ''}</div>
       </header>
 
       {stopNotice && <Notice>{stopNotice}</Notice>}
@@ -388,7 +395,7 @@ export function GuidedForm({ schema, projectId, workflowId, initialValues, conte
         ))}
 
         {moreSteps.length > 0 && (
-          <Disclosure label="More options">
+          <Disclosure label={t('jobs.form.moreOptions')}>
             <div className="gf-more">
               {moreSteps.map((s) => (
                 <StepField key={s.id} step={s} value={values[s.id]} onChange={(v) => setValues((p) => ({ ...p, [s.id]: v }))} />
@@ -402,7 +409,7 @@ export function GuidedForm({ schema, projectId, workflowId, initialValues, conte
             <>
               <div ref={errorRef} tabIndex={-1} className="gf-error">
                 <Notice tone="danger">
-                  <div>{repairFailed || `Couldn't finish “${title}”. Your choices are still here, so you can try again.`}</div>
+                  <div>{repairFailed || t('jobs.run.failed', { job: title })}</div>
                 </Notice>
               </div>
               <LogDetails logs={logs} extra={runError} />
@@ -411,12 +418,12 @@ export function GuidedForm({ schema, projectId, workflowId, initialValues, conte
 
           {failed ? (
             <div className="gf-btn-row">
-              <Button variant="primary" size="lg" disabled={fixStatus === 'thinking'} onClick={() => { backToForm(); void handleRun(); }}>Try again</Button>
+              <Button variant="primary" size="lg" disabled={fixStatus === 'thinking'} onClick={() => { backToForm(); void handleRun(); }}>{t('common.tryAgain')}</Button>
               {!repairFailed && fixStatus === 'idle' && !aiReady && (
-                <Button variant="secondary" size="lg" icon="sparkle" onClick={onNeedKey}>Connect AI to fix it</Button>
+                <Button variant="secondary" size="lg" icon="sparkle" onClick={onNeedKey}>{t('jobs.fix.connectAi')}</Button>
               )}
               {!repairFailed && fixStatus === 'done' && !fixedJob && (
-                <Button variant="secondary" size="lg" icon="sparkle" onClick={() => { setFixStatus('idle'); void findFix(true); }}>Look for a fix again</Button>
+                <Button variant="secondary" size="lg" icon="sparkle" onClick={() => { setFixStatus('idle'); void findFix(true); }}>{t('jobs.fix.lookAgain')}</Button>
               )}
             </div>
           ) : (
@@ -425,7 +432,7 @@ export function GuidedForm({ schema, projectId, workflowId, initialValues, conte
               {disabledReason && <span className="gf-reason" role="status">{disabledReason}</span>}
             </div>
           )}
-          {failed && fixStatus === 'thinking' && <div className="gf-reason" role="status">CLUI is looking for a fix…</div>}
+          {failed && fixStatus === 'thinking' && <div className="gf-reason" role="status">{t('jobs.fix.looking')}</div>}
           {failed && fixStatus === 'done' && fixMsg && <div className="gf-reason" role="status">{fixMsg}</div>}
           {!failed && (
             <RunDetails

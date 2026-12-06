@@ -6,3 +6,4 @@ export * from './finder-types.js';
 export * from './tool-recommendations.js';
 export * from './discovery-input.js';
 export * from './assistant.js';
+export * from './languages.js';

@@ -1,11 +1,14 @@
-import { ipcMain, shell, type BrowserWindow } from 'electron';
-import { IPCChannel, type AssistantBuildResponse, type AssistantPlanResponse, type AssistantTurnResponse, type Creation } from '@gui-bridge/shared';
+import { dialog, ipcMain, shell, type BrowserWindow } from 'electron';
+import { IPCChannel, type AssistantBuildResponse, type AssistantDoResponse, type AssistantPlanResponse, type AssistantTurnResponse, type Creation, type CreationViewBounds } from '@gui-bridge/shared';
 import { CreationStore, prepareCreationPage } from '../creations/CreationStore.js';
 import { creationTitle } from '../creations/CreationTitle.js';
+import { renderAnswerPage } from '../creations/AnswerPage.js';
+import { CreationView } from '../creations/CreationView.js';
 import { getCreationsDir } from '../paths.js';
-import { VoiceAssistant, parseTurnRequest } from '../assistant/index.js';
+import { VoiceAssistant, parseTurnRequest, readTaskFiles, taskFileExtensions, MAX_TASK_FILES } from '../assistant/index.js';
 import { resolveOpenRouterModel } from '../analyzer/OpenAIClient.js';
 import { configManager } from '../config/ConfigManager.js';
+import { appLanguage } from '../language.js';
 import { assertMainFrameSender } from './security.js';
 
 /**
@@ -26,6 +29,7 @@ export function registerAssistantHandlers(getWindow: () => BrowserWindow | null)
       assistant = new VoiceAssistant({
         apiKey: config.openrouterApiKey,
         chatModel: resolveOpenRouterModel(config.openrouterModel),
+        language: appLanguage,
       });
       assistantKey = identity;
     }
@@ -83,6 +87,49 @@ export function registerAssistantHandlers(getWindow: () => BrowserWindow | null)
     }
   });
 
+  // Carries out an "assistant" plan the person was shown and pressed "Go ahead"
+  // on. Files come only from CLUI's own open dialog, and the answer is kept as
+  // a page CLUI writes itself (escaped text, same lock-down as made pages).
+  ipcMain.handle(IPCChannel.ASSISTANT_DO, async (event, request: unknown): Promise<AssistantDoResponse> => {
+    assertMainFrameSender(event, getWindow());
+    const sessionId = (request as { sessionId?: unknown } | null)?.sessionId;
+    if (typeof sessionId !== 'string' || !/^[0-9a-f-]{36}$/.test(sessionId) || !assistant) {
+      return { ok: false, error: 'That conversation has ended. Start a new one.' };
+    }
+    if (building) return { ok: false, error: 'I am still working on the last thing you asked for.' };
+    building = true;
+    try {
+      const active = assistant;
+      const plan = await active.taskPlan(sessionId);
+      let paths: string[] = [];
+      if (plan.needsFiles) {
+        const win = getWindow();
+        assertMainFrameSender(event, win);
+        const picked = await dialog.showOpenDialog(win!, {
+          title: 'Choose the files for this',
+          message: 'CLUI will read the files you choose and send them to your AI service (OpenRouter) to do this.',
+          buttonLabel: 'Use these',
+          properties: ['openFile', 'multiSelections'],
+          filters: [{ name: 'Documents, PDFs and pictures', extensions: taskFileExtensions() }],
+        });
+        if (picked.canceled || picked.filePaths.length === 0) return { ok: false, canceled: true };
+        if (picked.filePaths.length > MAX_TASK_FILES) return { ok: false, error: `Please choose at most ${MAX_TASK_FILES} files.` };
+        paths = picked.filePaths;
+      }
+      const files = await readTaskFiles(paths);
+      const done = await active.carryOut(sessionId, files);
+      // The window may have gone or navigated while the answer was written.
+      assertMainFrameSender(event, getWindow());
+      const page = prepareCreationPage(renderAnswerPage(done.title, done.answer, files.map((file) => file.name)));
+      const creation = creations.save({ title: done.title, page });
+      return { ok: true, creation, answer: done.answer };
+    } catch (error: unknown) {
+      return { ok: false, error: error instanceof Error ? error.message : 'Something went wrong. Please try again.' };
+    } finally {
+      building = false;
+    }
+  });
+
   ipcMain.handle(IPCChannel.CREATIONS_LIST, (event): Creation[] => {
     assertMainFrameSender(event, getWindow());
     return creations.list();
@@ -105,7 +152,36 @@ export function registerAssistantHandlers(getWindow: () => BrowserWindow | null)
     if (problem) throw new Error('It could not be opened.');
   });
   onCreation(IPCChannel.CREATIONS_SHOW, async (id) => { shell.showItemInFolder(creations.pageFor(id)); });
-  onCreation(IPCChannel.CREATIONS_REMOVE, async (id) => { await shell.trashItem(creations.dirFor(id)); });
+  onCreation(IPCChannel.CREATIONS_REMOVE, async (id) => {
+    const dir = creations.dirFor(id);
+    view.detach(String(id));
+    await shell.trashItem(dir);
+  });
+
+  // Made pages shown inside the window: the path is derived here from a checked id.
+  const view = new CreationView(getWindow);
+  ipcMain.handle(IPCChannel.CREATIONS_ATTACH, async (event, request: unknown): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      assertMainFrameSender(event, getWindow());
+      const req = request as { id?: unknown; bounds?: unknown } | null;
+      const page = creations.pageFor(req?.id);
+      await view.attach(String(req!.id), page, req!.bounds as CreationViewBounds);
+      return { ok: true };
+    } catch (error: unknown) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The page could not be shown.' };
+    }
+  });
+  ipcMain.handle(IPCChannel.CREATIONS_BOUNDS, (event, request: unknown): { ok: boolean } => {
+    assertMainFrameSender(event, getWindow());
+    const req = request as { id?: unknown; bounds?: unknown } | null;
+    if (typeof req?.id !== 'string') return { ok: false };
+    return { ok: view.setBounds(req.id, req.bounds as CreationViewBounds) };
+  });
+  ipcMain.handle(IPCChannel.CREATIONS_DETACH, (event, request: unknown): void => {
+    assertMainFrameSender(event, getWindow());
+    const id = (request as { id?: unknown } | null)?.id;
+    if (typeof id === 'string') view.detach(id);
+  });
 
   ipcMain.handle(IPCChannel.CREATIONS_RENAME, (event, request: unknown): { ok: boolean; error?: string; creation?: Creation } => {
     try {
