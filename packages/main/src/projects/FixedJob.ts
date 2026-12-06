@@ -1,4 +1,4 @@
-import type { UISchema, Workflow } from '@gui-bridge/shared';
+import { workflowNeedsNetwork, type UISchema, type Workflow } from '@gui-bridge/shared';
 
 interface Validator {
   validate(schema: UISchema): string[];
@@ -8,6 +8,24 @@ interface Validator {
 function keepStoredNetwork(execute: Workflow['execute'], stored: Workflow['execute']): Workflow['execute'] {
   const { network: _ignored, ...rest } = execute;
   return typeof stored.network === 'boolean' ? { ...rest, network: stored.network } : rest;
+}
+
+/**
+ * A setup saved from the window never decides internet access: each job gets
+ * an explicit `network` equal to what its stored copy allows (including the
+ * older web-address rule), and jobs that are not stored yet get `false`.
+ * Pinning it explicitly also stops a new web-address field from switching
+ * an older job online.
+ */
+export function pinNetworkToStored(incoming: UISchema, stored: UISchema | null): UISchema {
+  return {
+    ...incoming,
+    workflows: (incoming.workflows ?? []).map((workflow) => {
+      const before = stored?.workflows?.find((w) => w.id === workflow.id);
+      const { network: _ignored, ...rest } = workflow.execute ?? ({} as Workflow['execute']);
+      return { ...workflow, execute: { ...rest, network: before ? workflowNeedsNetwork(before) : false } };
+    }),
+  };
 }
 
 export type FixedJobResult = { ok: true; schema: UISchema } | { ok: false; error: string };

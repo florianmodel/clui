@@ -472,12 +472,18 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     },
   );
 
-  /** Whether the saved copy of a job may use the internet (see workflowNeedsNetwork). */
-  const savedJobNeedsNetwork = (projectId: string | undefined, workflowId: string): boolean => {
+  /**
+   * Whether this run may use the internet: only when the saved copy of the job
+   * allows it (see workflowNeedsNetwork) and the run's command is exactly the
+   * saved one. A command the renderer changed, even under a saved job's id,
+   * runs offline until it is saved through the checked fix path.
+   */
+  const savedJobNeedsNetwork = (projectId: string | undefined, workflow: Workflow): boolean => {
     if (!projectId) return false;
     try {
-      const stored = projectManager.getSchema(projectId)?.workflows.find((w) => w.id === workflowId);
-      return stored ? workflowNeedsNetwork(stored) : false;
+      const stored = projectManager.getSchema(projectId)?.workflows.find((w) => w.id === workflow.id);
+      if (!stored || JSON.stringify(stored.execute) !== JSON.stringify(workflow.execute)) return false;
+      return workflowNeedsNetwork(stored);
     } catch {
       return false;
     }
@@ -508,7 +514,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
           writes,
           summary: summarizeRunPaths(reads, writes) ?? undefined,
           needsConfirm: schemaValidator.findDangerousWorkflowIds({ workflows: [req.workflow] }).includes(req.workflow.id),
-          network: savedJobNeedsNetwork(req.projectId, req.workflow.id),
+          network: savedJobNeedsNetwork(req.projectId, req.workflow),
         };
       } catch (err: unknown) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -637,7 +643,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
       }
       // Internet access comes from the saved job only. The renderer's copy of
       // the workflow can never switch it on.
-      const allowNetwork = savedJobNeedsNetwork(req.projectId, req.workflow.id);
+      const allowNetwork = savedJobNeedsNetwork(req.projectId, req.workflow);
       // The person's click on the job's own button (with the exact command and
       // paths one click away under its Details, see EXEC_PREVIEW) is the
       // consent for an ordinary run. Only workflows that match the powerful-

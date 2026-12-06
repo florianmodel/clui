@@ -171,6 +171,23 @@ describe('sandbox read rules', () => {
   });
 });
 
+describe('sandbox read rules: other apps\' data in the home folder', () => {
+  it('does not open ~/.local/share for tools on ~/.local/bin, but keeps it for prefixes outside home', () => {
+    const home = fs.realpathSync(os.homedir());
+    const roots = toolReadRoots([path.join(home, '.local', 'bin')], home);
+    expect(roots).toContain(path.join(home, '.local', 'bin'));
+    expect(roots).toContain(path.join(home, '.local', 'lib'));
+    expect(roots).not.toContain(path.join(home, '.local', 'share'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'clui-prefix-'));
+    try {
+      const real = fs.realpathSync(outside);
+      expect(toolReadRoots([path.join(real, 'bin')], home)).toContain(path.join(real, 'share'));
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('workflowNeedsNetwork', () => {
   const job = (execute: Partial<Workflow['execute']>, steps: Workflow['steps'] = []): Workflow => ({
     id: 'j', name: 'J', description: '', steps, execute: { executable: 'tool', outputDir: '/output', ...execute },

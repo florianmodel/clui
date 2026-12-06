@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { UISchema } from '@gui-bridge/shared';
 import { SchemaValidator } from '../analyzer/SchemaValidator.js';
-import { applyFixedJob } from './FixedJob.js';
+import { applyFixedJob, pinNetworkToStored } from './FixedJob.js';
 
 const validator = new SchemaValidator();
 
@@ -62,5 +62,37 @@ describe('applyFixedJob', () => {
     expect(applyFixedJob(schema, 'convert', undefined as never, validator).ok).toBe(false);
     applyFixedJob(schema, 'convert', { executable: 'tool', args: ['x'], outputDir: '/output' }, validator);
     expect(JSON.stringify(schema)).toBe(before);
+  });
+});
+
+describe('pinNetworkToStored (setup saved from the window)', () => {
+  const urlStep = { id: 'url', type: 'text_input', label: 'Link', required: true, placeholder: 'https://example.com/v' };
+
+  it('drops internet access the window tries to add', () => {
+    const incoming = stored();
+    incoming.workflows[0].execute.network = true;
+    expect(pinNetworkToStored(incoming, stored()).workflows[0].execute.network).toBe(false);
+  });
+
+  it('keeps a new web-address field from switching an older offline job online', () => {
+    const incoming = stored();
+    incoming.workflows[0].steps.push(urlStep as never);
+    expect(pinNetworkToStored(incoming, stored()).workflows[0].execute.network).toBe(false);
+  });
+
+  it('keeps what the stored job allows, including older jobs that ask for a web address', () => {
+    const base = stored();
+    base.workflows[0].steps.push(urlStep as never);
+    const incoming = stored();
+    incoming.workflows[0].execute.network = false;
+    expect(pinNetworkToStored(incoming, base).workflows[0].execute.network).toBe(true);
+  });
+
+  it('starts jobs that are not stored yet offline', () => {
+    const incoming = stored();
+    incoming.workflows[0].id = 'brand-new';
+    incoming.workflows[0].execute.network = true;
+    expect(pinNetworkToStored(incoming, stored()).workflows[0].execute.network).toBe(false);
+    expect(pinNetworkToStored(stored(), null).workflows[0].execute.network).toBe(false);
   });
 });

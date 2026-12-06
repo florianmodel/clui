@@ -66,6 +66,13 @@ export const SYSTEM_READ_ROOTS: readonly string[] = [
  * `~/.cargo/credentials.toml` readable.
  */
 const PREFIX_CODE_DIRS = ['lib', 'lib64', 'libexec', 'share', 'tools', 'installs', 'pipx'];
+/**
+ * Inside the home folder `share` is other apps' data (`~/.local/share` holds
+ * their files and sign-in tokens), so it is not opened there. Tools that live
+ * under it are still found: a run's own executable is resolved to its real
+ * folder (see NativeExecutor's executableLocations).
+ */
+const HOME_PREFIX_SKIP = new Set(['share']);
 const BIN_DIR_NAMES = new Set(['bin', 'sbin', 'shims']);
 
 function isInsideOrSame(child: string, parent: string): boolean {
@@ -95,7 +102,11 @@ export function toolReadRoots(binDirs: string[], home: string): string[] {
     if (!BIN_DIR_NAMES.has(path.basename(real))) continue;
     const prefix = path.dirname(real);
     if (prefix === '/' || isInsideOrSame(realHome, prefix)) continue;
-    for (const name of PREFIX_CODE_DIRS) roots.add(path.join(prefix, name));
+    const inHome = isInsideOrSame(prefix, realHome);
+    for (const name of PREFIX_CODE_DIRS) {
+      if (inHome && HOME_PREFIX_SKIP.has(name)) continue;
+      roots.add(path.join(prefix, name));
+    }
   }
   return [...roots];
 }
