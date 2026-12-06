@@ -4,6 +4,15 @@
 
 Removed Transcribe, Windows export and GitHub source builds to keep CLUI focused on local file jobs.
 
+### Voice assistant, after first use
+
+- Made pages open inside CLUI instead of the browser, in a sealed view (no network, no access to CLUI; files only through the system's own open and save dialogs). "Open in browser" is still there.
+- The plan card is written in the language the assistant speaks.
+- The assistant finishes its sentence before handing over, can be interrupted by speaking or tapping, and waits longer through a thinking pause (1.6 s instead of 0.9 s).
+- Finding a way to do something now shows one recommendation in the person's words; other options sit behind "Other ways to do it". Setup screens describe the goal, not the tool.
+- Only one CLUI runs at a time; opening it again brings the window forward.
+- The voice ring has a livelier animation.
+
 ### Review fixes before merging
 
 - The setup test sandbox can no longer get other apps to act for it: `open` and the Apple Events scripting tools are blocked, and sandboxed runs may no longer write anywhere in the shared temp folder.

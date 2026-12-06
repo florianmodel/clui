@@ -48,11 +48,11 @@ type Screen =
   | { type: 'home'; query?: string }
   | { type: 'voice' }
   | { type: 'page'; creationId: string }
-  | { type: 'discovery'; intent: string }
+  | { type: 'discovery'; intent: string; goal?: string }
   | { type: 'finderHome'; backTo?: BackTarget }
   | { type: 'finderFolder'; folderPath: string; backTo?: BackTarget }
   | { type: 'finderFile'; filePath: string; backTo?: BackTarget }
-  | { type: 'installing'; owner: string; repo: string; projectName: string; searchResult?: SearchResult; intent?: string; backTo?: BackTarget; launchFilePath?: string }
+  | { type: 'installing'; owner: string; repo: string; projectName: string; searchResult?: SearchResult; intent?: string; goal?: string; backTo?: BackTarget; launchFilePath?: string }
   | { type: 'compatibility'; project: ProjectMeta; backTo?: BackTarget }
   | { type: 'web-app'; project: ProjectMeta; url: string; backTo?: BackTarget }
   | ({ type: 'guided' } & GuidedState)
@@ -345,6 +345,7 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
                 creationId={screen.creationId}
                 title={page.title}
                 createdAt={page.createdAt}
+                obscured={showSettings || keyPrompt !== null}
                 onBack={() => void go({ type: 'home' })}
                 onRename={(title) => renameCreation(screen.creationId, title)}
                 onRemove={() => void removeThing(page)}
@@ -355,7 +356,8 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
           {screen.type === 'voice' && (
             <AssistantScreen
               key={retryKey}
-              onFindTool={(intent) => void go({ type: 'discovery', intent })}
+              onFindTool={(intent, goal) => void go({ type: 'discovery', intent, goal })}
+              onOpenPage={(creationId) => void refreshCreations().then(() => go({ type: 'page', creationId }))}
               onTypeInstead={() => void go({ type: 'home' })}
               onNeedKey={() => needKey('The voice assistant uses an AI service to understand you.')}
               onCreated={() => void refreshCreations()}
@@ -366,9 +368,10 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
             <DiscoveryScreen
               key={`${screen.intent}:${retryKey}`}
               intent={screen.intent}
+              goal={screen.goal}
               installedProjects={projects}
               onInstall={(owner, repo, name, searchResult) => {
-                void go({ type: 'installing', owner, repo, projectName: name, searchResult, intent: screen.intent, backTo: { type: 'home', query: screen.intent } });
+                void go({ type: 'installing', owner, repo, projectName: name, searchResult, intent: screen.intent, goal: screen.goal ?? screen.intent, backTo: { type: 'home', query: screen.intent } });
               }}
               onOpenProject={(projectId) => void openProject(projectId, { backTo: { type: 'home', query: screen.intent } })}
               onBack={() => void go({ type: 'home', query: screen.intent })}
@@ -416,6 +419,7 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
               projectName={screen.projectName}
               searchResult={screen.searchResult}
               intent={screen.intent}
+              goal={screen.goal}
               onComplete={(projectId) => {
                 void handleInstallComplete(projectId, { sourceFilePath: screen.launchFilePath, backTo: screen.backTo });
               }}

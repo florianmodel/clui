@@ -38,6 +38,8 @@ interface Props {
   searchResult?: SearchResult;
   /** What the person asked for; helps the setup build the right job. */
   intent?: string;
+  /** What the person wants, in their words. When set, the screen talks about that, not the tool. */
+  goal?: string;
   onComplete: (projectId: string) => void;
   onBack: () => void;
   onNeedKey: () => void;
@@ -49,7 +51,7 @@ function formatElapsed(seconds: number): string {
   return m > 0 ? `${m}:${String(s).padStart(2, '0')}` : `${s}s`;
 }
 
-export function InstallingScreen({ owner, repo, projectName, searchResult, intent, onComplete, onBack, onNeedKey }: Props) {
+export function InstallingScreen({ owner, repo, projectName, searchResult, intent, goal, onComplete, onBack, onNeedKey }: Props) {
   const projectId = `${owner}--${repo}`;
   const [stage, setStage] = useState<string>('cloning');
   const [message, setMessage] = useState('Starting…');
@@ -161,11 +163,13 @@ export function InstallingScreen({ owner, repo, projectName, searchResult, inten
     <div className="ui-page ui-page--narrow">
       {failure !== null ? (
         <>
-          <h1 className="ui-h1">Couldn&rsquo;t set up {projectName}</h1>
+          <h1 className="ui-h1">{goal ? 'Couldn\u2019t get this ready' : <>Couldn&rsquo;t set up {projectName}</>}</h1>
           <Notice tone="danger">
             {isMissingKeyError(failure)
               ? 'CLUI needs to connect to AI to finish this. Connect it, then try again.'
-              : "Setup didn\u2019t finish. Try again, or go back and pick a different tool."}
+              : goal
+                ? 'Setup didn\u2019t finish. Try again, or go back and try another way.'
+                : "Setup didn\u2019t finish. Try again, or go back and pick a different tool."}
           </Notice>
           <div className="ui-row">
             <Button variant="primary" onClick={() => setAttempt((v) => v + 1)}>Try again</Button>
@@ -174,7 +178,8 @@ export function InstallingScreen({ owner, repo, projectName, searchResult, inten
         </>
       ) : (
         <>
-          <h1 className="ui-h1">{isComplete ? 'Ready' : `Setting up ${projectName}`}</h1>
+          <h1 className="ui-h1">{isComplete ? 'Ready' : goal ? 'Getting this ready' : `Setting up ${projectName}`}</h1>
+          {goal && !isComplete && <p className="ui-muted">{goal.trim().replace(/[.!]+$/, '')}</p>}
           <p className="ui-lead" role="status">{STAGE_SENTENCE[stage] ?? 'Working on it.'}</p>
           <Progress value={progress} label="Setup progress" />
 

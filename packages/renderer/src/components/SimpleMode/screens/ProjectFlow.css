@@ -23,3 +23,4 @@
 .pf-web__host { flex: 1; min-height: 1px; position: relative; overflow: hidden; background: var(--bg); }
 .pf-web__msg { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; color: var(--text-muted); font-size: var(--fs-md); text-align: center; }
 .pf-web__msg .ui-notice { text-align: left; max-width: 480px; }
+.pf-card--recommended { padding: 20px; border-color: var(--border-strong, var(--border)); }

@@ -237,6 +237,9 @@ const api: ElectronAPI = {
     showInFolder: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_SHOW, req),
     remove: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_REMOVE, req),
     rename: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_RENAME, req),
+    attach: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_ATTACH, req),
+    updateBounds: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_BOUNDS, req),
+    detach: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_DETACH, req),
   },
   app: {
     getDesktopPath: () => ipcRenderer.invoke(IPCChannel.APP_GET_PATH, 'desktop'),

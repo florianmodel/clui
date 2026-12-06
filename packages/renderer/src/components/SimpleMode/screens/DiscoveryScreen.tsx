@@ -15,6 +15,8 @@ import './ProjectFlow.css';
 
 interface Props {
   intent: string;
+  /** What the person wants, in their own words (from the voice plan). Shown instead of the search words. */
+  goal?: string;
   installedProjects: ProjectMeta[];
   onInstall: (owner: string, repo: string, name: string, searchResult: SearchResult) => void;
   onOpenProject: (projectId: string) => void;
@@ -34,6 +36,11 @@ interface ResultCard {
 
 const VISIBLE_RESULTS = 5;
 
+function sentenceCase(text: string): string {
+  const clean = text.trim().replace(/\s+/g, ' ').replace(/[.!]+$/, '');
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+
 function headingFor(intent: string): string {
   const text = intent.trim().replace(/\s+/g, ' ');
   if (text.length <= 60) return `Results for \u201c${text}\u201d`;
@@ -43,7 +50,7 @@ function headingFor(intent: string): string {
   return `Results for \u201c${short}\u2026\u201d`;
 }
 
-export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenProject, onBack, onNeedKey }: Props) {
+export function DiscoveryScreen({ intent, goal, installedProjects, onInstall, onOpenProject, onBack, onNeedKey }: Props) {
   const [state, setState] = useState<State>('loading');
   const [results, setResults] = useState<ResultCard[]>([]);
   const [source, setSource] = useState<'local' | 'github' | 'llm'>('local');
@@ -204,20 +211,75 @@ export function DiscoveryScreen({ intent, installedProjects, onInstall, onOpenPr
 
   const isRepoInput = classifyDiscoveryInput(intent) === 'repository';
   const visible = showAll ? results : results.slice(0, VISIBLE_RESULTS);
+  // A described task gets one recommended way, in terms of the result; the
+  // tools behind it stay out of the way. Repository searches keep the list.
+  const guided = !isRepoInput && state === 'results' && results.length > 0;
+  const best = results[0];
+  const bestInstalled = best ? installedProjects.find((p) => p.projectId === `${best.owner}--${best.repo}`)?.status === 'ready' : false;
 
   return (
     <div className="ui-page ui-page--narrow">
       <BackButton onClick={onBack} />
-      <h1 className="ui-h1">{headingFor(intent)}</h1>
+      <h1 className="ui-h1">{guided || goal ? sentenceCase(goal ?? intent) : headingFor(intent)}</h1>
+
+      {guided && best && (
+        <>
+          <div className="ui-card pf-card pf-card--recommended">
+            <span className="pf-card__icon"><Icon name={iconForText(`${goal ?? intent} ${best.description}`)} size={20} /></span>
+            <div className="pf-card__body">
+              <h2 className="pf-card__title">{bestInstalled ? 'Ready when you are' : 'CLUI can do this for you'}</h2>
+              <p className="pf-card__desc">
+                {bestInstalled
+                  ? 'Everything is set up. Choose your file and go.'
+                  : 'It gets set up once on your Mac, in about a minute. Then you choose your file.'}
+              </p>
+            </div>
+            <Button
+              className="pf-card__action"
+              variant="primary"
+              size="lg"
+              loading={installingId === `${best.owner}--${best.repo}`}
+              onClick={() => void handleUse(best)}
+            >
+              {bestInstalled ? 'Start' : 'Set it up'}
+            </Button>
+          </div>
+          {results.length > 1 && (
+            <Disclosure label="Other ways to do it">
+              <ul className="ui-stack" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+                {results.slice(1, VISIBLE_RESULTS).map((card) => {
+                  const projectId = `${card.owner}--${card.repo}`;
+                  const isInstalled = installedProjects.find((p) => p.projectId === projectId)?.status === 'ready';
+                  const name = friendlyProjectName(card.repo);
+                  return (
+                    <li key={projectId} className="ui-card pf-card">
+                      <div className="pf-card__body">
+                        <h3 className="pf-card__title">{name}</h3>
+                        <p className="pf-card__desc">{card.description}</p>
+                      </div>
+                      <Button className="pf-card__action" variant="secondary" loading={installingId === projectId} onClick={() => void handleUse(card)}>
+                        {isInstalled ? 'Open' : 'Use this'}
+                      </Button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Disclosure>
+          )}
+          <div className="ui-row">
+            <Button variant="ghost" size="sm" onClick={onBack}>That’s not what I need</Button>
+          </div>
+        </>
+      )}
 
       {state === 'loading' && (
         <div className="pf-center" role="status">
           <Progress label="Searching" />
-          <p className="ui-muted">Looking for the right tool…</p>
+          <p className="ui-muted">Finding the best way to do this…</p>
         </div>
       )}
 
-      {state === 'results' && (
+      {state === 'results' && !guided && (
         <>
           <ul className="ui-stack" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
             {visible.map((card, index) => {

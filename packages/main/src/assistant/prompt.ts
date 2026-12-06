@@ -66,7 +66,7 @@ While you are still asking:
 {"say": "<what you say out loud>", "plan": null}
 When you propose the plan:
 {"say": "<the plan in one or two spoken sentences, ending by asking whether to go ahead>", "plan": {"summary": "<one plain sentence>", "route": "tool" | "assistant" | "build" | "unsupported", "steps": ["<2 to 4 short plain steps>"], "searchQuery": "<route tool only: the task in a few plain English words, e.g. compress a video for messaging>", "needsFiles": true | false}}
-"summary" and "steps" are in the person's language. "searchQuery" is always English.
+"summary" and "steps" are in the same language as your "say". "searchQuery" is always English.
 
 After you have proposed a plan: if the person agrees, answer {"say": "<one short sentence>", "plan": <the same plan>, "confirmed": true}. If they want something different, change the plan and ask again without "confirmed".`;
 
@@ -95,7 +95,7 @@ Answer with one JSON object and nothing else:
 {"plan": null, "confirmed": false}
 or
 {"plan": {"summary": "<one plain sentence>", "route": "tool" | "assistant" | "build" | "unsupported", "steps": ["<2 to 4 short plain steps>"], "searchQuery": "<route tool only: the task in a few plain English words, e.g. compress a video for messaging>", "needsFiles": true | false}, "confirmed": <true only if the person's latest message clearly agrees to the plan>}
-"summary" and "steps" are in the person's language and use no technical words. "searchQuery" is always English.`;
+"summary" and "steps" are in the language the assistant speaks in the conversation (not a guess from a few words of the person's) and use no technical words. "searchQuery" is always English.`;
 
 
 /** Makes the thing a "build" plan describes: one self-contained page. */

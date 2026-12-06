@@ -94,7 +94,13 @@ export interface CreationsAPI {
   /** Moves the item to the Trash. */
   remove: (req: { id: string }) => Promise<{ ok: boolean; error?: string }>;
   rename: (req: { id: string; title: string }) => Promise<{ ok: boolean; error?: string; creation?: Creation }>;
+  /** Show the page inside the CLUI window, in a sandboxed view at these bounds (CSS pixels). */
+  attach: (req: { id: string; bounds: CreationViewBounds }) => Promise<{ ok: boolean; error?: string }>;
+  updateBounds: (req: { id: string; bounds: CreationViewBounds }) => Promise<{ ok: boolean }>;
+  detach: (req: { id: string }) => Promise<void>;
 }
+
+export interface CreationViewBounds { x: number; y: number; width: number; height: number }
 
 export interface AssistantAPI {
   turn: (req: AssistantTurnRequest) => Promise<AssistantTurnResponse>;

@@ -1,8 +1,9 @@
 import { dialog, ipcMain, shell, type BrowserWindow } from 'electron';
-import { IPCChannel, type AssistantBuildResponse, type AssistantDoResponse, type AssistantPlanResponse, type AssistantTurnResponse, type Creation } from '@gui-bridge/shared';
+import { IPCChannel, type AssistantBuildResponse, type AssistantDoResponse, type AssistantPlanResponse, type AssistantTurnResponse, type Creation, type CreationViewBounds } from '@gui-bridge/shared';
 import { CreationStore, prepareCreationPage } from '../creations/CreationStore.js';
 import { creationTitle } from '../creations/CreationTitle.js';
 import { renderAnswerPage } from '../creations/AnswerPage.js';
+import { CreationView } from '../creations/CreationView.js';
 import { getCreationsDir } from '../paths.js';
 import { VoiceAssistant, parseTurnRequest, readTaskFiles, taskFileExtensions, MAX_TASK_FILES } from '../assistant/index.js';
 import { resolveOpenRouterModel } from '../analyzer/OpenAIClient.js';
@@ -149,7 +150,36 @@ export function registerAssistantHandlers(getWindow: () => BrowserWindow | null)
     if (problem) throw new Error('It could not be opened.');
   });
   onCreation(IPCChannel.CREATIONS_SHOW, async (id) => { shell.showItemInFolder(creations.pageFor(id)); });
-  onCreation(IPCChannel.CREATIONS_REMOVE, async (id) => { await shell.trashItem(creations.dirFor(id)); });
+  onCreation(IPCChannel.CREATIONS_REMOVE, async (id) => {
+    const dir = creations.dirFor(id);
+    view.detach(String(id));
+    await shell.trashItem(dir);
+  });
+
+  // Made pages shown inside the window: the path is derived here from a checked id.
+  const view = new CreationView(getWindow);
+  ipcMain.handle(IPCChannel.CREATIONS_ATTACH, async (event, request: unknown): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      assertMainFrameSender(event, getWindow());
+      const req = request as { id?: unknown; bounds?: unknown } | null;
+      const page = creations.pageFor(req?.id);
+      await view.attach(String(req!.id), page, req!.bounds as CreationViewBounds);
+      return { ok: true };
+    } catch (error: unknown) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The page could not be shown.' };
+    }
+  });
+  ipcMain.handle(IPCChannel.CREATIONS_BOUNDS, (event, request: unknown): { ok: boolean } => {
+    assertMainFrameSender(event, getWindow());
+    const req = request as { id?: unknown; bounds?: unknown } | null;
+    if (typeof req?.id !== 'string') return { ok: false };
+    return { ok: view.setBounds(req.id, req.bounds as CreationViewBounds) };
+  });
+  ipcMain.handle(IPCChannel.CREATIONS_DETACH, (event, request: unknown): void => {
+    assertMainFrameSender(event, getWindow());
+    const id = (request as { id?: unknown } | null)?.id;
+    if (typeof id === 'string') view.detach(id);
+  });
 
   ipcMain.handle(IPCChannel.CREATIONS_RENAME, (event, request: unknown): { ok: boolean; error?: string; creation?: Creation } => {
     try {

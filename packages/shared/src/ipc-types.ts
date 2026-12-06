@@ -135,6 +135,9 @@ export enum IPCChannel {
   CREATIONS_SHOW = 'creations:show',
   CREATIONS_REMOVE = 'creations:remove',
   CREATIONS_RENAME = 'creations:rename',
+  CREATIONS_ATTACH = 'creations:attach',
+  CREATIONS_BOUNDS = 'creations:bounds',
+  CREATIONS_DETACH = 'creations:detach',
 
   // Sign in with OpenRouter (OAuth PKCE; the key never crosses IPC)
   OPENROUTER_SIGN_IN_START = 'openrouter:signInStart',

@@ -152,7 +152,23 @@ function removeLegacyConfig(oldDir: string): void {
   }
 }
 
+// One CLUI at a time: opening it again brings the existing window forward.
+// (The lock is per data folder, so a test copy with its own folder still runs.)
+const isFirstInstance = app.requestSingleInstanceLock();
+if (!isFirstInstance) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    const win = getWindow();
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
+}
+
 app.whenReady().then(() => {
+  if (!isFirstInstance) return;
   // Development only: show CLUI's icon in the Dock instead of Electron's.
   if (isDev && process.platform === 'darwin') {
     const devIcon = path.join(app.getAppPath(), 'build', 'icon.png');

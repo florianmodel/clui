@@ -6,8 +6,10 @@ import { VoiceOrb } from '../components/VoiceOrb.js';
 import './AssistantScreen.css';
 
 interface Props {
-  /** Hand a tool-shaped request to the existing find-and-install flow. */
-  onFindTool: (intent: string) => void;
+  /** Hand a tool-shaped request to the find-and-install flow, with the plan's goal in the person's words. */
+  onFindTool: (intent: string, goal: string) => void;
+  /** Show a made page inside CLUI. */
+  onOpenPage: (creationId: string) => void;
   /** Return to the home screen to type instead. */
   onTypeInstead: () => void;
   /** No AI key is set: the coordinator opens "Connect AI". */
@@ -29,12 +31,12 @@ const STATUS: Record<VoicePhase, string> = {
   starting: 'One moment…',
   listening: 'Listening',
   thinking: 'Thinking',
-  speaking: 'Speaking',
+  speaking: 'Speaking · tap to interrupt',
 };
 
 const CANNOT_HELP = 'This is outside what I can help with right now. You can type what you need instead.';
 
-export function AssistantScreen({ onFindTool, onTypeInstead, onNeedKey, onCreated }: Props) {
+export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedKey, onCreated }: Props) {
   const voice = useVoiceConversation();
   const [notice, setNotice] = useState<string | null>(null);
   const [making, setMaking] = useState<Making | null>(null);
@@ -47,7 +49,7 @@ export function AssistantScreen({ onFindTool, onTypeInstead, onNeedKey, onCreate
     if (result.ok && result.creation) {
       setMaking({ state: 'done', creation: result.creation });
       onCreated(result.creation);
-      void window.electronAPI.creations.open({ id: result.creation.id });
+      onOpenPage(result.creation.id);
     } else {
       setMaking({ state: 'failed', plan, kind: 'build', error: result.error ?? '' });
     }
@@ -72,7 +74,7 @@ export function AssistantScreen({ onFindTool, onTypeInstead, onNeedKey, onCreate
   function goAhead(plan: AssistantPlan) {
     if (plan.route === 'tool' && plan.searchQuery) {
       voice.stop();
-      onFindTool(plan.searchQuery);
+      onFindTool(plan.searchQuery, plan.summary);
       return;
     }
     if (plan.route === 'build') {
@@ -87,9 +89,14 @@ export function AssistantScreen({ onFindTool, onTypeInstead, onNeedKey, onCreate
     setNotice(CANNOT_HELP);
   }
 
-  // Saying "yes" to the plan is the same as pressing the button.
+  // Saying "yes" to the plan is the same as pressing the button, once the
+  // assistant has finished saying its last sentence.
   useEffect(() => {
-    if (voice.confirmed && voice.plan) goAhead(voice.plan);
+    if (!voice.confirmed || !voice.plan) return;
+    const plan = voice.plan;
+    let cancelled = false;
+    void voice.finishSpeaking().then(() => { if (!cancelled) goAhead(plan); });
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voice.confirmed]);
 
@@ -104,6 +111,8 @@ export function AssistantScreen({ onFindTool, onTypeInstead, onNeedKey, onCreate
 
   function toggle() {
     if (working) return;
+    // While it talks, a tap cuts in; otherwise it starts or ends the conversation.
+    if (voice.phase === 'speaking') { voice.interrupt(); return; }
     setNotice(null);
     setMaking(null);
     if (active) voice.stop();
@@ -119,7 +128,7 @@ export function AssistantScreen({ onFindTool, onTypeInstead, onNeedKey, onCreate
         Type instead
       </Button>
 
-      <VoiceOrb phase={phase} level={voice.level} onClick={toggle} label={active ? 'Stop the conversation' : 'Start talking'} />
+      <VoiceOrb phase={phase} level={voice.level} onClick={toggle} label={voice.phase === 'speaking' ? 'Interrupt' : active ? 'Stop the conversation' : 'Start talking'} />
       <div className="assistant__status" role="status" aria-live="polite">
         {working ? (making.kind === 'build' ? 'Making it' : 'Working on it') : STATUS[voice.phase]}
       </div>
@@ -143,7 +152,7 @@ export function AssistantScreen({ onFindTool, onTypeInstead, onNeedKey, onCreate
           <p className="ui-small ui-muted">It’s also kept under Your things.</p>
           <div className="assistant__actions">
             <Button variant="primary" onClick={() => void window.electronAPI.clipboard.write(making.answer ?? '')}>Copy</Button>
-            <Button icon="external" onClick={() => void window.electronAPI.creations.open({ id: making.creation.id })}>Open as a page</Button>
+            <Button onClick={() => onOpenPage(making.creation.id)}>Open as a page</Button>
             <Button onClick={() => { setMaking(null); void voice.start(); }}>Something else</Button>
           </div>
         </div>
@@ -154,7 +163,7 @@ export function AssistantScreen({ onFindTool, onTypeInstead, onNeedKey, onCreate
           <div className="ui-h3">It’s ready: {making.creation.title}</div>
           <p className="ui-small ui-muted">You can find it again under Your things.</p>
           <div className="assistant__actions">
-            <Button variant="primary" icon="external" onClick={() => void window.electronAPI.creations.open({ id: making.creation.id })}>Open</Button>
+            <Button variant="primary" onClick={() => onOpenPage(making.creation.id)}>Open</Button>
           </div>
         </div>
       )}
