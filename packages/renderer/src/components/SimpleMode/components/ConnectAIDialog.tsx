@@ -1,5 +1,6 @@
 import { Dialog } from '../../ui/index.js';
 import { AIKeyForm } from './AIKeyForm.js';
+import { useT } from '../../../i18n/index.js';
 
 interface Props {
   reason?: string;
@@ -8,16 +9,17 @@ interface Props {
 }
 
 export function ConnectAIDialog({
-  reason = 'Some features, like finding new tools and the voice assistant, use an AI service.',
+  reason,
   onClose,
   onConnected,
 }: Props) {
+  const t = useT();
   return (
-    <Dialog title="Connect AI" onClose={onClose} width={460}>
-      <p>{reason}</p>
+    <Dialog title={t('shell.connect.title')} onClose={onClose} width={460}>
+      <p>{reason ?? t('shell.connect.reason')}</p>
       <AIKeyForm onConnected={onConnected} />
       <p className="ui-muted ui-small">
-        Without AI connected you can still use tools you've already added and everything in Finder.
+        {t('shell.connect.without')}
       </p>
     </Dialog>
   );

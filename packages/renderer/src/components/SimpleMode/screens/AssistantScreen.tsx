@@ -3,6 +3,7 @@ import type { AssistantPlan, Creation } from '@gui-bridge/shared';
 import { useVoiceConversation, type VoicePhase } from '../../../voice/useVoiceConversation.js';
 import { Button, Disclosure, Notice, Progress } from '../../ui/index.js';
 import { VoiceOrb } from '../components/VoiceOrb.js';
+import { useT } from '../../../i18n/index.js';
 import './AssistantScreen.css';
 
 interface Props {
@@ -26,17 +27,16 @@ type Making =
   | { state: 'done'; creation: Creation; answer?: string }
   | { state: 'failed'; plan: AssistantPlan; kind: Kind; error: string };
 
-const STATUS: Record<VoicePhase, string> = {
-  idle: 'Tap to talk',
-  starting: 'One moment…',
-  listening: 'Listening',
-  thinking: 'Thinking',
-  speaking: 'Speaking · tap to interrupt',
-};
-
-const CANNOT_HELP = 'This is outside what I can help with right now. You can type what you need instead.';
+const STATUS = {
+  idle: 'assistant.status.idle',
+  starting: 'assistant.status.starting',
+  listening: 'assistant.status.listening',
+  thinking: 'assistant.status.thinking',
+  speaking: 'assistant.status.speaking',
+} as const satisfies Record<VoicePhase, string>;
 
 export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedKey, onCreated }: Props) {
+  const t = useT();
   const voice = useVoiceConversation();
   const [notice, setNotice] = useState<string | null>(null);
   const [making, setMaking] = useState<Making | null>(null);
@@ -86,7 +86,7 @@ export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedK
       return;
     }
     voice.stop();
-    setNotice(CANNOT_HELP);
+    setNotice(t('assistant.cannotHelp'));
   }
 
   // Saying "yes" to the plan is the same as pressing the button, once the
@@ -125,22 +125,22 @@ export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedK
   return (
     <div className="assistant">
       <Button className="assistant__back" variant="ghost" size="sm" icon="back" onClick={() => { voice.stop(); onTypeInstead(); }}>
-        Type instead
+        {t('assistant.typeInstead')}
       </Button>
 
-      <VoiceOrb phase={phase} level={voice.level} onClick={toggle} label={voice.phase === 'speaking' ? 'Interrupt' : active ? 'Stop the conversation' : 'Start talking'} />
+      <VoiceOrb phase={phase} level={voice.level} onClick={toggle} label={voice.phase === 'speaking' ? t('assistant.orb.interrupt') : active ? t('assistant.orb.stop') : t('assistant.orb.start')} />
       <div className="assistant__status" role="status" aria-live="polite">
-        {working ? (making.kind === 'build' ? 'Making it' : 'Working on it') : STATUS[voice.phase]}
+        {working ? (making.kind === 'build' ? t('assistant.status.making') : t('assistant.status.working')) : t(STATUS[voice.phase])}
       </div>
 
       {voice.said && idle && <p className="assistant__said">{voice.said}</p>}
 
       {working && (
         <div className="assistant__card">
-          <Progress label={making.kind === 'build' ? 'Making your page' : 'Working on it'} />
+          <Progress label={making.kind === 'build' ? t('assistant.makingPage') : t('assistant.status.working')} />
           <p className="ui-small ui-muted">
-            {making.kind === 'task' && making.plan.needsFiles ? 'Choose the files in the window that opens. ' : ''}
-            This can take a minute or two. Keep this window open.
+            {making.kind === 'task' && making.plan.needsFiles ? `${t('assistant.chooseFiles')} ` : ''}
+            {t('assistant.takesAWhile')}
           </p>
         </div>
       )}
@@ -149,21 +149,21 @@ export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedK
         <div className="ui-card assistant__card assistant__card--wide">
           <div className="ui-h3">{making.creation.title}</div>
           <div className="assistant__answer">{making.answer}</div>
-          <p className="ui-small ui-muted">It’s also kept under Your things.</p>
+          <p className="ui-small ui-muted">{t('assistant.alsoKept')}</p>
           <div className="assistant__actions">
-            <Button variant="primary" onClick={() => void window.electronAPI.clipboard.write(making.answer ?? '')}>Copy</Button>
-            <Button onClick={() => onOpenPage(making.creation.id)}>Open as a page</Button>
-            <Button onClick={() => { setMaking(null); void voice.start(); }}>Something else</Button>
+            <Button variant="primary" onClick={() => void window.electronAPI.clipboard.write(making.answer ?? '')}>{t('assistant.copy')}</Button>
+            <Button onClick={() => onOpenPage(making.creation.id)}>{t('assistant.openAsPage')}</Button>
+            <Button onClick={() => { setMaking(null); void voice.start(); }}>{t('assistant.somethingElse')}</Button>
           </div>
         </div>
       )}
 
       {making?.state === 'done' && making.answer === undefined && (
         <div className="ui-card assistant__card">
-          <div className="ui-h3">It’s ready: {making.creation.title}</div>
-          <p className="ui-small ui-muted">You can find it again under Your things.</p>
+          <div className="ui-h3">{t('assistant.ready', { title: making.creation.title })}</div>
+          <p className="ui-small ui-muted">{t('assistant.findAgain')}</p>
           <div className="assistant__actions">
-            <Button variant="primary" onClick={() => onOpenPage(making.creation.id)}>Open</Button>
+            <Button variant="primary" onClick={() => onOpenPage(making.creation.id)}>{t('assistant.open')}</Button>
           </div>
         </div>
       )}
@@ -172,13 +172,13 @@ export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedK
         <div className="assistant__notice">
           <Notice tone="danger">
             {making.kind === 'build'
-              ? 'CLUI couldn’t make your page. Try again, or start over with a different description.'
-              : 'CLUI couldn’t finish this. Try again, or start over.'}
+              ? t('assistant.buildFailed')
+              : t('assistant.taskFailed')}
           </Notice>
-          {making.error && <Disclosure label="Details"><p className="ui-small ui-muted ui-mono">{making.error}</p></Disclosure>}
+          {making.error && <Disclosure label={t('assistant.details')}><p className="ui-small ui-muted ui-mono">{making.error}</p></Disclosure>}
           <div className="assistant__actions" style={{ marginTop: 12 }}>
-            <Button variant="primary" onClick={() => retry(making)}>Try again</Button>
-            <Button onClick={() => { setMaking(null); void voice.start(); }}>Start over</Button>
+            <Button variant="primary" onClick={() => retry(making)}>{t('common.tryAgain')}</Button>
+            <Button onClick={() => { setMaking(null); void voice.start(); }}>{t('assistant.startOver')}</Button>
           </div>
         </div>
       )}
@@ -187,15 +187,15 @@ export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedK
         <div className="assistant__card">
           <p className="assistant__said">{notice}</p>
           <div className="assistant__actions" style={{ justifyContent: 'center' }}>
-            <Button variant="primary" onClick={() => { voice.stop(); onTypeInstead(); }}>Type it instead</Button>
+            <Button variant="primary" onClick={() => { voice.stop(); onTypeInstead(); }}>{t('assistant.typeItInstead')}</Button>
           </div>
         </div>
       )}
 
       {voice.error && !voice.needsKey && (
         <div className="assistant__notice">
-          <Notice tone="danger">CLUI couldn’t keep the conversation going. Check your internet connection and microphone, then tap the circle to try again.</Notice>
-          <Disclosure label="Details"><p className="ui-small ui-muted ui-mono">{voice.error}</p></Disclosure>
+          <Notice tone="danger">{t('assistant.conversationFailed')}</Notice>
+          <Disclosure label={t('assistant.details')}><p className="ui-small ui-muted ui-mono">{voice.error}</p></Disclosure>
         </div>
       )}
 
@@ -208,8 +208,8 @@ export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedK
             </ol>
           )}
           <div className="assistant__actions">
-            <Button variant="primary" onClick={() => goAhead(voice.plan!)}>Go ahead</Button>
-            <Button onClick={() => { voice.stop(); void voice.start(); }}>Start over</Button>
+            <Button variant="primary" onClick={() => goAhead(voice.plan!)}>{t('assistant.goAhead')}</Button>
+            <Button onClick={() => { voice.stop(); void voice.start(); }}>{t('assistant.startOver')}</Button>
           </div>
         </div>
       )}

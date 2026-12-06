@@ -1,3 +1,4 @@
+import { languageInfo, type AppLanguage } from '@gui-bridge/shared';
 /**
  * System prompt for the voice assistant. The reply is read aloud, and the
  * people using it are not technical — both shape every rule below.
@@ -19,7 +20,7 @@ WHO YOU ARE
 - If someone sincerely asks, you are an AI assistant, not a person.
 
 HOW YOU SPEAK (it is heard, not read)
-- Reply in the language the person speaks.
+- Speak the conversation language given at the end of these instructions. Switch only if the person clearly speaks a different language for a whole sentence.
 - One or two short sentences, active voice. Say one thing per turn. Put the question last.
 - No lists, no markdown, no emoji, no abbreviations, never more than three options.
 - Never use technical words: no "install", "tool", "program", "software", "command", "file format", "repository", "GitHub", "AI model", "codec", "resolution", "export". Talk about the result ("a smaller video you can send on WhatsApp"), never about how it is made.
@@ -127,6 +128,31 @@ Rules:
 
 /** Spoken when a conversation starts. Kept fixed so the first sound is instant to produce. */
 export const ASSISTANT_GREETING = 'Hi! Tell me what you need help with.';
+
+const GREETINGS: Record<AppLanguage, string> = {
+  en: ASSISTANT_GREETING,
+  de: 'Hallo! Sag mir, wobei ich dir helfen kann.',
+  fr: 'Bonjour ! Dites-moi en quoi je peux vous aider.',
+  es: '¡Hola! Cuéntame con qué te puedo ayudar.',
+  pt: 'Olá! Diga-me com o que posso ajudar.',
+  it: 'Ciao! Dimmi in cosa posso aiutarti.',
+  tr: 'Merhaba! Neye yardım etmemi istersin, anlat.',
+  ru: 'Привет! Расскажите, с чем вам помочь.',
+  ar: 'مرحبًا! أخبرني بما تحتاج المساعدة فيه.',
+  zh: '你好！告诉我你需要什么帮助。',
+  ja: 'こんにちは！何をお手伝いしましょうか。',
+  ko: '안녕하세요! 무엇을 도와드릴까요?',
+};
+
+export function greetingFor(language: AppLanguage): string {
+  return GREETINGS[language] ?? ASSISTANT_GREETING;
+}
+
+/** Appended to every system prompt: the language CLUI is set to. */
+export function withLanguage(prompt: string, language: AppLanguage): string {
+  const name = languageInfo(language).english;
+  return `${prompt}\n\nCONVERSATION LANGUAGE: ${name}. Everything the person reads or hears is in ${name} unless they clearly speak another language, then use theirs. Fields documented as English stay English.`;
+}
 
 /** Stand-ins for a turn where no speech could be understood (see the prompt's error ladder). */
 export const NOTHING_HEARD = '(nothing was heard)';

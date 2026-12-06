@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from '../../ui/index.js';
 import type { Thing } from '../things.js';
+import { useT } from '../../../i18n/index.js';
 import './Sidebar.css';
 
 interface Props {
@@ -24,6 +25,7 @@ interface Props {
 export function Sidebar({ things, activeKey, isHomeActive, runningKey, runningTitle, onNew, onOpenThing, onRemoveThing, onShowThingFile, onOpenSettings }: Props) {
   // Open row menu and where to place it. The menu is fixed-positioned so the
   // scrolling list can't clip it.
+  const tr = useT();
   const [menu, setMenu] = useState<{ key: string; x: number; y: number; fromButton: boolean } | null>(null);
   const moreRefs = useRef(new Map<string, HTMLButtonElement>());
 
@@ -45,17 +47,17 @@ export function Sidebar({ things, activeKey, isHomeActive, runningKey, runningTi
   }
 
   return (
-    <nav className="sb" aria-label="Main">
+    <nav className="sb" aria-label={tr('shell.sidebar.label')}>
       <div className="sb__brand" aria-hidden>CLUI</div>
 
-      <button type="button" className={`sb__item sb__new ${isHomeActive ? 'is-active' : ''}`} onClick={onNew} aria-current={isHomeActive ? 'page' : undefined} title="New">
+      <button type="button" className={`sb__item sb__new ${isHomeActive ? 'is-active' : ''}`} onClick={onNew} aria-current={isHomeActive ? 'page' : undefined} title={tr('shell.sidebar.new')}>
         <Icon name="plus" size={18} />
-        <span className="sb__label">New</span>
+        <span className="sb__label">{tr('shell.sidebar.new')}</span>
       </button>
 
-      <div className="sb__section" id="sb-things">Your things</div>
+      <div className="sb__section" id="sb-things">{tr('shell.sidebar.yourThings')}</div>
       <ul className="sb__list" aria-labelledby="sb-things">
-        {things.length === 0 && <li className="sb__empty">Things you use will appear here.</li>}
+        {things.length === 0 && <li className="sb__empty">{tr('shell.sidebar.empty')}</li>}
         {things.map((t) => {
           const isRunning = !!runningKey && t.key === runningKey;
           return (
@@ -66,19 +68,19 @@ export function Sidebar({ things, activeKey, isHomeActive, runningKey, runningTi
               onClick={() => onOpenThing(t)}
               onContextMenu={(e) => { e.preventDefault(); openMenu(t.key, e.clientX, e.clientY, false); }}
               aria-current={activeKey === t.key ? 'page' : undefined}
-              title={isRunning ? `${t.title} — Running…` : t.subtitle ? `${t.title} — ${t.subtitle}` : t.title}
+              title={isRunning ? `${t.title} — ${tr('shell.sidebar.running')}` : t.subtitle ? `${t.title} — ${t.subtitle}` : t.title}
             >
               {isRunning ? <span className="sb__running" aria-hidden /> : <Icon name={t.icon} size={18} />}
               <span className="sb__text">
                 <span className="sb__label">{t.title}</span>
-                {(isRunning || t.subtitle) && <span className="sb__sub">{isRunning ? 'Running…' : t.subtitle}</span>}
+                {(isRunning || t.subtitle) && <span className="sb__sub">{isRunning ? tr('shell.sidebar.running') : t.subtitle}</span>}
               </span>
             </button>
             <button
               type="button"
               ref={(el) => { if (el) moreRefs.current.set(t.key, el); else moreRefs.current.delete(t.key); }}
               className="sb__more"
-              aria-label={`More for ${t.title}`}
+              aria-label={tr('shell.sidebar.more', { name: t.title })}
               aria-haspopup="menu"
               aria-expanded={menu?.key === t.key}
               onClick={(e) => {
@@ -103,11 +105,11 @@ export function Sidebar({ things, activeKey, isHomeActive, runningKey, runningTi
           );
         })}
       </ul>
-      <div className="ui-sr-only" role="status">{runningKey && runningTitle ? `${runningTitle} is running` : ''}</div>
+      <div className="ui-sr-only" role="status">{runningKey && runningTitle ? tr('shell.sidebar.isRunning', { name: runningTitle }) : ''}</div>
 
-      <button type="button" className="sb__item sb__settings" onClick={onOpenSettings} title="Settings">
+      <button type="button" className="sb__item sb__settings" onClick={onOpenSettings} title={tr('shell.settings.title')}>
         <Icon name="settings" size={18} />
-        <span className="sb__label">Settings</span>
+        <span className="sb__label">{tr('shell.settings.title')}</span>
       </button>
     </nav>
   );
@@ -123,6 +125,7 @@ interface MenuProps {
 }
 
 function ThingMenu({ thing, x, y, onClose, onRemove, onShowFile }: MenuProps) {
+  const tr = useT();
   const ref = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -151,14 +154,14 @@ function ThingMenu({ thing, x, y, onClose, onRemove, onShowFile }: MenuProps) {
   }, []);
 
   return (
-    <div ref={ref} className="sb__menu" role="menu" aria-label={`Actions for ${thing.title}`} style={{ left: x, top: y }}>
+    <div ref={ref} className="sb__menu" role="menu" aria-label={tr('shell.sidebar.actions', { name: thing.title })} style={{ left: x, top: y }}>
       {thing.kind === 'page' && (
         <button type="button" role="menuitem" tabIndex={-1} className="sb__menuitem" onClick={onShowFile}>
-          <Icon name="folder" size={16} /> Show in Finder
+          <Icon name="folder" size={16} /> {tr('shell.showInFinder')}
         </button>
       )}
       <button type="button" role="menuitem" tabIndex={-1} className="sb__menuitem sb__menuitem--danger" onClick={onRemove}>
-        <Icon name="trash" size={16} /> {thing.kind === 'page' ? 'Move to Trash' : 'Remove from CLUI'}
+        <Icon name="trash" size={16} /> {thing.kind === 'page' ? tr('shell.moveToTrash') : tr('shell.removeFromClui')}
       </button>
     </div>
   );

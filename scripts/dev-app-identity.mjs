@@ -22,10 +22,15 @@ const read = (key) => {
   try { return execFileSync('/usr/bin/plutil', ['-extract', key, 'raw', plist], { encoding: 'utf8' }).trim(); } catch { return ''; }
 };
 
+// The microphone prompt reads the same as in the packaged app.
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const micText = pkg.build?.mac?.extendInfo?.NSMicrophoneUsageDescription;
+
 let changed = false;
-for (const key of ['CFBundleName', 'CFBundleDisplayName']) {
-  if (read(key) !== NAME) {
-    execFileSync('/usr/bin/plutil', ['-replace', key, '-string', NAME, plist]);
+const want = { CFBundleName: NAME, CFBundleDisplayName: NAME, ...(micText ? { NSMicrophoneUsageDescription: micText } : {}) };
+for (const [key, value] of Object.entries(want)) {
+  if (read(key) !== value) {
+    execFileSync('/usr/bin/plutil', ['-replace', key, '-string', value, plist]);
     changed = true;
   }
 }
@@ -47,5 +52,8 @@ if (changed) {
   }
   // Refresh Finder/Dock's cached name and icon.
   try { execFileSync('/usr/bin/touch', [app]); } catch { /* best effort */ }
+  try {
+    execFileSync('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister', ['-f', app], { stdio: 'ignore' });
+  } catch { /* best effort */ }
   console.log('dev-app-identity: development app is now named CLUI with its icon.');
 }

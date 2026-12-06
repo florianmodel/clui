@@ -8,6 +8,7 @@ import { getCreationsDir } from '../paths.js';
 import { VoiceAssistant, parseTurnRequest, readTaskFiles, taskFileExtensions, MAX_TASK_FILES } from '../assistant/index.js';
 import { resolveOpenRouterModel } from '../analyzer/OpenAIClient.js';
 import { configManager } from '../config/ConfigManager.js';
+import { appLanguage } from '../language.js';
 import { assertMainFrameSender } from './security.js';
 
 /**
@@ -28,6 +29,7 @@ export function registerAssistantHandlers(getWindow: () => BrowserWindow | null)
       assistant = new VoiceAssistant({
         apiKey: config.openrouterApiKey,
         chatModel: resolveOpenRouterModel(config.openrouterModel),
+        language: appLanguage,
       });
       assistantKey = identity;
     }

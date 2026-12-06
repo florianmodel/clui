@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ProjectMeta, WebViewBounds } from '@gui-bridge/shared';
 import { friendlyProjectName } from '@gui-bridge/shared';
 import { BackButton, Button, Notice, Progress } from '../../ui/index.js';
+import { useT } from '../../../i18n/index.js';
 import './ProjectFlow.css';
 
 interface Props {
@@ -17,6 +18,7 @@ function boundsFor(element: HTMLElement): WebViewBounds {
 }
 
 export function WebAppScreen({ project, url, obscured = false, onBack }: Props) {
+  const t = useT();
   const hostRef = useRef<HTMLDivElement>(null);
   const attachedRef = useRef(false);
   const obscuredRef = useRef(obscured);
@@ -89,25 +91,25 @@ export function WebAppScreen({ project, url, obscured = false, onBack }: Props) 
       <div className="pf-web__bar">
         <BackButton onClick={onBack} />
         <h1 className="pf-web__name">{name}</h1>
-        <Button variant="ghost" size="sm" iconAfter="external" onClick={openInBrowser}>Open in browser</Button>
+        <Button variant="ghost" size="sm" iconAfter="external" onClick={openInBrowser}>{t('setup.web.openInBrowser')}</Button>
       </div>
       <div ref={hostRef} className="pf-web__host">
         {error || timedOut ? (
           <div className="pf-web__msg">
             <Notice tone="danger">
               {error
-                ? `CLUI couldn\u2019t show ${name} here.`
-                : `${name} is taking longer than expected to start.`}
+                ? t('setup.web.cantShow', { name })
+                : t('setup.web.slow', { name })}
             </Notice>
             <div className="ui-row">
-              <Button variant="primary" onClick={openInBrowser}>Open in browser</Button>
-              <Button variant="secondary" onClick={() => setRetry((v) => v + 1)}>Try again</Button>
+              <Button variant="primary" onClick={openInBrowser}>{t('setup.web.openInBrowser')}</Button>
+              <Button variant="secondary" onClick={() => setRetry((v) => v + 1)}>{t('common.tryAgain')}</Button>
             </div>
           </div>
         ) : (
           <div className="pf-web__msg" role="status">
-            <div style={{ width: 200 }}><Progress label={`Starting ${name}`} /></div>
-            <span>Starting {name}…</span>
+            <div style={{ width: 200 }}><Progress label={t('setup.web.startingLabel', { name })} /></div>
+            <span>{t('setup.web.startingText', { name })}</span>
           </div>
         )}
       </div>

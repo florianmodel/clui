@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { Icon, IconButton, iconForText } from '../../ui/index.js';
+import { t as tr, useT } from '../../../i18n/index.js';
 import './DragDropFile.css';
 
 interface Props {
@@ -21,7 +22,7 @@ function acceptList(accept?: string): string[] {
   return (accept ?? '').split(',').map((a) => a.trim().toLowerCase()).filter(Boolean);
 }
 
-type Kind = 'video' | 'audio' | 'image' | 'document' | null;
+export type Kind = 'video' | 'audio' | 'image' | 'document' | null;
 const KIND_EXT: Record<Exclude<Kind, null>, string[]> = {
   video: ['mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'wmv', 'flv'],
   audio: ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus', 'wma'],
@@ -42,16 +43,19 @@ function typeHint(accept?: string): string | null {
   const exts = acceptList(accept).map((a) => a.replace(/^\./, '')).filter((e) => e && e !== '*');
   if (exts.length === 0) return null;
   const shown = exts.slice(0, 5).map((e) => e.toUpperCase()).join(', ');
-  const more = exts.length > 5 ? ' and more' : '';
+  const types = exts.length > 5 ? tr('shell.files.andMore', { types: shown }) : shown;
   const kind = kindOf(exts);
-  return `${kind ? `${kind[0].toUpperCase()}${kind.slice(1)} files` : 'Accepted'}: ${shown}${more}`;
+  return tr(kind ? `shell.files.${kind}` : 'shell.files.accepted', { types });
 }
 
 /** "a video" / "an image" / "a file" — used in prompts like "Add a video to continue". */
+/** What kind of file a step takes: video, audio, image, document, or null for any file. */
+export function fileKind(accept?: string): Kind {
+  return kindOf(acceptList(accept).map((a) => a.replace(/^\./, '')));
+}
+
 export function fileNoun(accept?: string): string {
-  const kind = kindOf(acceptList(accept).map((a) => a.replace(/^\./, '')));
-  if (!kind) return 'a file';
-  return `${kind === 'image' || kind === 'audio' ? 'an' : 'a'} ${kind}`;
+  return tr(`shell.noun.${fileKind(accept) ?? 'file'}`);
 }
 
 function extensionOf(p: string): string {
@@ -75,11 +79,12 @@ export function unlistedNote(paths: string[], accept?: string): string | null {
   const outside = paths.filter((p) => !isListed(p, allowed));
   if (outside.length === 0) return null;
   const exts = [...new Set(outside.map(extensionOf).filter(Boolean))];
-  if (exts.length === 0 || exts.length > 3) return 'This job may not handle some of these files. CLUI will try.';
-  return `This job may not handle ${exts.join(', ')} files. CLUI will try.`;
+  if (exts.length === 0 || exts.length > 3) return tr('shell.files.unlistedSome');
+  return tr('shell.files.unlisted', { types: exts.join(', ') });
 }
 
 export function DragDropFile({ multiple, directory, accept, value, onChange, label, description }: Props) {
+  const t = useT();
   const [dragging, setDragging] = useState(false);
   // One stable element keeps focus when the file list changes: the zone when
   // empty, the "Change file" / "Add more" button otherwise.
@@ -113,8 +118,8 @@ export function DragDropFile({ multiple, directory, accept, value, onChange, lab
     const exts = acceptList(accept).map((a) => a.replace(/^\./, ''));
     // Accepted types are listed first; "All files" stays one choice away.
     const res = await window.electronAPI.files.pick({
-      title: `Choose ${label}`,
-      filters: !directory && exts.length ? [{ name: 'Suggested files', extensions: exts }, { name: 'All files', extensions: ['*'] }] : undefined,
+      title: t('shell.files.chooseTitle', { label }),
+      filters: !directory && exts.length ? [{ name: t('shell.files.suggested'), extensions: exts }, { name: t('shell.files.all'), extensions: ['*'] }] : undefined,
       properties: directory ? ['openDirectory'] : multiple ? ['openFile', 'multiSelections'] : ['openFile'],
     });
     if (!res.canceled) handleFiles(res.filePaths);
@@ -126,8 +131,8 @@ export function DragDropFile({ multiple, directory, accept, value, onChange, lab
   }
 
   const hasFiles = value.length > 0;
-  const noun = directory ? 'a folder' : multiple ? 'files' : 'a file';
-  const changeLabel = directory ? 'Change folder' : multiple ? 'Add more' : 'Change file';
+  const which = directory ? 'Folder' : multiple ? 'Files' : 'File';
+  const changeLabel = directory ? t('shell.drop.changeFolder') : multiple ? t('shell.drop.addMore') : t('shell.drop.changeFile');
   const hint = directory ? null : typeHint(accept);
   const note = directory ? null : unlistedNote(value, accept);
 
@@ -135,13 +140,13 @@ export function DragDropFile({ multiple, directory, accept, value, onChange, lab
     <button
       type="button"
       ref={anchorRef}
-      aria-label={`${label}: drop ${noun} here, or choose ${directory || !multiple ? 'one' : 'them'}`}
+      aria-label={t(`shell.drop.aria${which}`, { label })}
       className={`ddf__zone ${dragging ? 'ddf__zone--drag' : ''}`}
       onClick={() => void openPicker()}
     >
       <span className="ddf__zone-icon"><Icon name={directory ? 'folder' : 'download'} size={28} /></span>
-      <span className="ddf__zone-title">Drop {noun} here</span>
-      <span className="ddf__zone-sub">or click to choose {directory ? 'one' : multiple ? 'them' : 'one'}</span>
+      <span className="ddf__zone-title">{t(`shell.drop.${which.toLowerCase()}`)}</span>
+      <span className="ddf__zone-sub">{t(`shell.drop.choose${which}`)}</span>
       {hint && <span className="ddf__hint">{hint}</span>}
     </button>
   );
@@ -165,7 +170,7 @@ export function DragDropFile({ multiple, directory, accept, value, onChange, lab
               <div key={p} className="ddf__file">
                 <span className="ddf__file-icon"><Icon name={directory ? 'folder' : iconForText(name)} size={18} /></span>
                 <span className="ddf__file-name" title={p}>{name}</span>
-                <IconButton icon="close" label={`Remove ${name}`} onClick={() => removeFile(i)} />
+                <IconButton icon="close" label={t('shell.drop.remove', { name })} onClick={() => removeFile(i)} />
               </div>
             );
           })}

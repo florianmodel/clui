@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LLMProvider } from '@gui-bridge/shared';
 import { Button, Choices, Disclosure, Field, Icon, Notice } from '../../ui/index.js';
+import { t as tr, useT } from '../../../i18n/index.js';
 import './AIKeyForm.css';
 
 export const PROVIDER_INFO: Record<LLMProvider, {
@@ -10,8 +11,8 @@ export const PROVIDER_INFO: Record<LLMProvider, {
   url: string;
 }> = {
   openrouter: { name: 'OpenRouter', keyField: 'openrouterApiKey', placeholder: 'sk-or-v1-…', url: 'https://openrouter.ai/keys' },
-  anthropic: { name: 'Claude by Anthropic', keyField: 'anthropicApiKey', placeholder: 'sk-ant-api03-…', url: 'https://console.anthropic.com/settings/keys' },
-  openai: { name: 'ChatGPT by OpenAI', keyField: 'openaiApiKey', placeholder: 'sk-proj-…', url: 'https://platform.openai.com/api-keys' },
+  anthropic: { get name() { return tr('shell.ai.anthropic'); }, keyField: 'anthropicApiKey', placeholder: 'sk-ant-api03-…', url: 'https://console.anthropic.com/settings/keys' },
+  openai: { get name() { return tr('shell.ai.openai'); }, keyField: 'openaiApiKey', placeholder: 'sk-proj-…', url: 'https://platform.openai.com/api-keys' },
 };
 
 interface Props {
@@ -22,6 +23,7 @@ interface Props {
 
 /** Key entry shared by the Connect AI dialog and Settings. Keys are only ever sent to main, never read back. */
 export function AIKeyForm({ onConnected, showIntro = true }: Props) {
+  const t = useT();
   const [provider, setProvider] = useState<LLMProvider>('openrouter');
   const [apiKey, setApiKey] = useState('');
   const [busy, setBusy] = useState(false);
@@ -54,10 +56,10 @@ export function AIKeyForm({ onConnected, showIntro = true }: Props) {
         setDone(true);
         setTimeout(onConnected, 700);
       } else if (!res.canceled) {
-        setSignInError(res.error ?? 'Sign-in did not finish. Please try again.');
+        setSignInError(res.error ?? t('shell.ai.signInFailed'));
       }
     } catch {
-      if (mounted.current) setSignInError('Sign-in did not finish. Please try again.');
+      if (mounted.current) setSignInError(t('shell.ai.signInFailed'));
     } finally {
       if (mounted.current) setSigningIn(false);
     }
@@ -83,7 +85,7 @@ export function AIKeyForm({ onConnected, showIntro = true }: Props) {
     try {
       const res = await window.electronAPI.config.validateKey({ apiKey: key, provider });
       if (!res.ok) {
-        setError('That key was not accepted. Check that you copied all of it, then try again.');
+        setError(t('shell.ai.keyRejected'));
         setDetail(res.error ?? null);
         return;
       }
@@ -98,7 +100,7 @@ export function AIKeyForm({ onConnected, showIntro = true }: Props) {
       setDone(true);
       setTimeout(onConnected, 700);
     } catch {
-      setError('CLUI could not save the key. Please try again.');
+      setError(t('shell.ai.saveFailed'));
     } finally {
       setBusy(false);
     }
@@ -107,7 +109,7 @@ export function AIKeyForm({ onConnected, showIntro = true }: Props) {
   if (done) {
     return (
       <div className="aikey__done" role="status">
-        <Icon name="check" size={18} /> Connected to {info.name}
+        <Icon name="check" size={18} /> {t('shell.ai.connectedTo', { name: info.name })}
       </div>
     );
   }
@@ -117,41 +119,41 @@ export function AIKeyForm({ onConnected, showIntro = true }: Props) {
       <div className="ui-stack aikey__signin">
         {showIntro && (
           <p className="ui-muted ui-small">
-            You'll approve CLUI on OpenRouter's site. You pay OpenRouter directly for what you use.
+            {t('shell.ai.intro')}
           </p>
         )}
         {signingIn ? (
           <div className="ui-row aikey__waiting" role="status">
-            <span>Waiting for OpenRouter… finish in your browser</span>
-            <Button type="button" variant="ghost" size="sm" onClick={cancelSignIn}>Cancel</Button>
+            <span>{t('shell.ai.waiting')}</span>
+            <Button type="button" variant="ghost" size="sm" onClick={cancelSignIn}>{t('common.cancel')}</Button>
           </div>
         ) : (
           <div className="ui-row">
             <Button type="button" variant="primary" iconAfter="external" onClick={() => void signIn()}>
-              Sign in with OpenRouter
+              {t('shell.ai.signIn')}
             </Button>
           </div>
         )}
-        {signInError && <Notice tone="danger">{signInError} You can also use an API key instead.</Notice>}
+        {signInError && <Notice tone="danger">{signInError} {t('shell.ai.orUseKey')}</Notice>}
       </div>
 
-      <Disclosure label="Use an API key instead">
+      <Disclosure label={t('shell.ai.useKey')}>
         <form className="ui-stack" onSubmit={(e) => { e.preventDefault(); void connect(); }}>
           <Choices
-            label="AI service"
+            label={t('shell.ai.service')}
             value={provider}
             onChange={pick}
             options={(['openrouter', 'anthropic', 'openai'] as LLMProvider[]).map((p) => ({ value: p, label: PROVIDER_INFO[p].name }))}
           />
           <p className="ui-muted ui-small">
-            {`Use your own ${info.name} key. You pay the AI service directly; CLUI adds nothing.`}
+            {t('shell.ai.ownKey', { name: info.name })}
           </p>
           <div className="ui-row">
             <Button type="button" variant="secondary" size="sm" iconAfter="external" onClick={() => window.electronAPI.app.openExternal(info.url)}>
-              Get a key
+              {t('shell.ai.getKey')}
             </Button>
           </div>
-          <Field label="Paste your key" error={error}>
+          <Field label={t('shell.ai.pasteKey')} error={error}>
             {({ inputId, describedBy }) => (
               <input
                 id={inputId}
@@ -168,10 +170,10 @@ export function AIKeyForm({ onConnected, showIntro = true }: Props) {
             )}
           </Field>
           {error && detail && (
-            <Disclosure label="Details"><p className="ui-small ui-muted ui-mono">{detail}</p></Disclosure>
+            <Disclosure label={t('shell.details')}><p className="ui-small ui-muted ui-mono">{detail}</p></Disclosure>
           )}
           <div className="ui-row">
-            <Button type="submit" variant="secondary" loading={busy} disabled={!apiKey.trim()}>Connect with key</Button>
+            <Button type="submit" variant="secondary" loading={busy} disabled={!apiKey.trim()}>{t('shell.ai.connectWithKey')}</Button>
           </div>
         </form>
       </Disclosure>

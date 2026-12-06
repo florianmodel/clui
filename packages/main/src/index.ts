@@ -19,6 +19,8 @@ const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
 // Electron's own bundle runs, so name the app here: menus, About, and the
 // userData folder ("CLUI", the same folder the packaged app uses).
 app.setName('CLUI');
+// Development runs Electron's own bundle: keep its version out of About.
+app.setAboutPanelOptions({ applicationName: 'CLUI', applicationVersion: app.getVersion(), version: '' });
 const healthMonitor = new DockerHealthMonitor();
 
 let mainWindow: BrowserWindow | null = null;

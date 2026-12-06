@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Icon } from './Icon.js';
+import { useT } from '../../i18n/index.js';
 
 interface DisclosureProps {
   /** Visible label; stays the same whether open or closed. */
@@ -51,15 +52,16 @@ export function Disclosure({ label, children, defaultOpen = false, open, onOpenC
 }
 
 /** Monospace live output (logs). Sticks to the bottom while new lines arrive. */
-export function LogBox({ lines, label = 'Details', empty = 'Nothing yet.' }: { lines: string[]; label?: string; empty?: string }) {
+export function LogBox({ lines, label, empty }: { lines: string[]; label?: string; empty?: string }) {
+  const t = useT();
   const ref = useRef<HTMLPreElement>(null);
   useEffect(() => {
     const el = ref.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [lines.length]);
   return (
-    <pre ref={ref} className="ui-logbox" aria-label={label} tabIndex={0}>
-      {lines.length > 0 ? lines.join('\n') : empty}
+    <pre ref={ref} className="ui-logbox" aria-label={label ?? t('shell.details')} tabIndex={0}>
+      {lines.length > 0 ? lines.join('\n') : empty ?? t('shell.nothingYet')}
     </pre>
   );
 }

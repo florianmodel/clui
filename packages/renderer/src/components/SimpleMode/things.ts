@@ -3,6 +3,7 @@ import { friendlyProjectName } from '@gui-bridge/shared';
 import type { Creation } from '@gui-bridge/shared';
 import { iconForText } from '../ui/Icon.js';
 import type { IconName } from '../ui/Icon.js';
+import { getLanguage, t } from '../../i18n/index.js';
 
 /**
  * Everything the person has in CLUI, shown as one "Your things" list:
@@ -59,20 +60,20 @@ export function thingsFromProjects(
   for (const p of projects) {
     const name = friendlyName(p.repo);
     if (p.projectType === 'web-app' && p.status === 'ready') {
-      things.push({ key: `app:${p.projectId}`, kind: 'app', title: name, subtitle: 'Opens inside CLUI', icon: 'globe', projectId: p.projectId });
+      things.push({ key: `app:${p.projectId}`, kind: 'app', title: name, subtitle: t('shell.thing.opensInside'), icon: 'globe', projectId: p.projectId });
       continue;
     }
     if (p.status === 'unsupported' || p.status === 'error') {
-      things.push({ key: `attn:${p.projectId}`, kind: 'attention', title: name, subtitle: "Can't run yet", icon: 'alert', projectId: p.projectId });
+      things.push({ key: `attn:${p.projectId}`, kind: 'attention', title: name, subtitle: t('shell.thing.cantRun'), icon: 'alert', projectId: p.projectId });
       continue;
     }
     if (p.status === 'no-schema') {
-      things.push({ key: `attn:${p.projectId}`, kind: 'attention', title: name, subtitle: 'Needs to finish setting up', icon: 'alert', projectId: p.projectId });
+      things.push({ key: `attn:${p.projectId}`, kind: 'attention', title: name, subtitle: t('shell.thing.finishSetup'), icon: 'alert', projectId: p.projectId });
       continue;
     }
     if (p.status !== 'ready') continue;
     if (needsDocker(p) && !dockerRunning) {
-      things.push({ key: `attn:${p.projectId}`, kind: 'attention', title: name, subtitle: 'Needs to be set up again', icon: 'alert', projectId: p.projectId });
+      things.push({ key: `attn:${p.projectId}`, kind: 'attention', title: name, subtitle: t('shell.thing.setUpAgain'), icon: 'alert', projectId: p.projectId });
       continue;
     }
     const schema = schemas.get(p.projectId);
@@ -101,22 +102,22 @@ export function thingsFromCreations(creations: Creation[]): Thing[] {
     key: `page:${c.id}`,
     kind: 'page' as const,
     title: c.title,
-    subtitle: 'Page made for you',
+    subtitle: t('shell.thing.page'),
     icon: 'sparkle' as const,
     creationId: c.id,
     createdAt: c.createdAt,
   }));
 }
 
-/** "today", "yesterday", "3 days ago", or a short date. Empty when the date is unknown. */
+/** "today", "yesterday", "3 days ago", or a short date, in the app's language. Empty when the date is unknown. */
 export function relativeDate(iso?: string, now: Date = new Date()): string {
   if (!iso) return '';
   const then = new Date(iso);
   if (Number.isNaN(then.getTime()) || then.getTime() <= 86_400_000) return '';
   const startOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((startOf(now) - startOf(then)) / 86_400_000);
-  if (days <= 0) return 'today';
-  if (days === 1) return 'yesterday';
-  if (days < 7) return `${days} days ago`;
-  return `on ${then.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: then.getFullYear() === now.getFullYear() ? undefined : 'numeric' })}`;
+  const language = getLanguage();
+  if (days < 7) return new Intl.RelativeTimeFormat(language, { numeric: 'auto' }).format(-Math.max(0, days), 'day');
+  const date = then.toLocaleDateString(language, { day: 'numeric', month: 'long', year: then.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
+  return t('shell.date.on', { date });
 }

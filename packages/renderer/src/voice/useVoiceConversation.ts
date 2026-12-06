@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AssistantBuildResponse, AssistantDoResponse, AssistantPlan, AssistantTurnResponse } from '@gui-bridge/shared';
 import { UtteranceDetector, rms } from './UtteranceDetector.js';
 import { recordingToWav } from './wav.js';
+import { t } from '../i18n/index.js';
 
 export type VoicePhase = 'idle' | 'starting' | 'listening' | 'thinking' | 'speaking';
 
@@ -172,7 +173,7 @@ export function useVoiceConversation(): VoiceConversation {
     if (run !== runRef.current) return;
     if (!reply.ok) {
       setNeedsKey(!!reply.needsKey);
-      setError(reply.error ?? 'Something went wrong. Please try again.');
+      setError(reply.error ?? t('assistant.voice.genericError'));
       if (reply.needsKey || !sessionRef.current) return;
       listen();
       return;
@@ -231,7 +232,7 @@ export function useVoiceConversation(): VoiceConversation {
       await handleReply(reply, run);
     } catch {
       if (run !== runRef.current) return;
-      setError('Could not reach the assistant. Check your internet connection.');
+      setError(t('assistant.voice.unreachable'));
       listen();
     }
   }, [acknowledge, enter, finishCapture, handleReply, listen]);
@@ -307,7 +308,7 @@ export function useVoiceConversation(): VoiceConversation {
     call: (sessionId: string) => Promise<T>,
   ): Promise<T | { ok: false; error: string }> => {
     const sessionId = sessionRef.current ?? buildSessionRef.current;
-    if (!sessionId) return { ok: false, error: 'That conversation has ended. Start a new one.' };
+    if (!sessionId) return { ok: false, error: t('assistant.voice.ended') };
     sessionRef.current = null;
     buildSessionRef.current = sessionId;
     stop();
@@ -319,7 +320,7 @@ export function useVoiceConversation(): VoiceConversation {
       }
       return result;
     } catch {
-      return { ok: false, error: 'Something went wrong. Please try again.' };
+      return { ok: false, error: t('assistant.voice.genericError') };
     }
   }, [stop]);
 
@@ -351,7 +352,7 @@ export function useVoiceConversation(): VoiceConversation {
       });
     } catch {
       if (run !== runRef.current) return;
-      setError('CLUI could not use the microphone. Allow it in your computer’s privacy settings, then try again.');
+      setError(t('assistant.voice.microphone'));
       enter('idle');
       return;
     }
@@ -371,14 +372,14 @@ export function useVoiceConversation(): VoiceConversation {
       if (run !== runRef.current) return;
       if (!reply.ok) {
         setNeedsKey(!!reply.needsKey);
-        setError(reply.error ?? 'Could not start the conversation.');
+        setError(reply.error ?? t('assistant.voice.couldNotStart'));
         stop();
         return;
       }
       await handleReply(reply, run);
     } catch {
       if (run !== runRef.current) return;
-      setError('Could not reach the assistant. Check your internet connection.');
+      setError(t('assistant.voice.unreachable'));
       stop();
     }
   }, [enter, handleReply, stop, tick]);

@@ -4,7 +4,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { VoiceAssistant, MAX_TASK_ANSWER_CHARS } from '../VoiceAssistant.js';
 import { readTaskFiles, MAX_TASK_FILES, MAX_TASK_FILE_BYTES, MAX_TASK_TEXT_CHARS, type TaskAttachment } from '../TaskFiles.js';
-import { TASK_SYSTEM_PROMPT } from '../prompt.js';
+import { TASK_SYSTEM_PROMPT, withLanguage } from '../prompt.js';
 import { answerToHtml, renderAnswerPage } from '../../creations/AnswerPage.js';
 import { CREATION_CSP, prepareCreationPage } from '../../creations/CreationStore.js';
 
@@ -138,7 +138,7 @@ describe('VoiceAssistant.carryOut', () => {
     expect(done).toEqual({ title: 'Explain the doctor’s letter', answer: '## In short\nThe results are normal.' });
 
     const request = bodies[bodies.length - 1] as { messages: Array<{ role: string; content: unknown }> };
-    expect(request.messages[0]).toEqual({ role: 'system', content: TASK_SYSTEM_PROMPT });
+    expect(request.messages[0]).toEqual({ role: 'system', content: withLanguage(TASK_SYSTEM_PROMPT, 'en') });
     const parts = request.messages[1].content as Array<Record<string, unknown>>;
     expect(String(parts[0].text)).toContain('Person: please explain my letter');
     expect(String(parts[0].text)).toContain('Explain the doctor’s letter');

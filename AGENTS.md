@@ -175,6 +175,7 @@ npm run build -w packages/main
 - UI schema is the contract between analyzer and renderer — never bypass it
 - Error messages should be human-readable, not stack traces
 - Every module exports from an `index.ts` barrel file
+- User-visible text in Simple mode goes through `useT()` / `t()` (`packages/renderer/src/i18n/`): English source in `i18n/messages/<area>.ts`, every language in `APP_LANGUAGES` (`shared/src/languages.ts`) required by the type, same `{placeholders}`, plural keys `_one`/`_other`/… with `{count}` (`tests/i18n.test.tsx` checks). The language setting is `config.language` (`system` = the computer's); the voice assistant reads it in main (`language.ts`, `withLanguage`). Text from the main process or the model is not translated in the renderer.
 
 ## Architecture Decisions Made in Chunk 1
 

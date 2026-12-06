@@ -4,6 +4,13 @@
 
 Removed Transcribe, Windows export and GitHub source builds to keep CLUI focused on local file jobs.
 
+### Languages and a new icon
+
+- CLUI speaks the computer's language by default: English, German, French, Spanish, Portuguese, Italian, Turkish, Russian, Arabic (right to left), Simplified Chinese, Japanese and Korean. Settings → Language changes it.
+- The voice assistant greets and talks in the same language, and switches only when the person clearly speaks another one.
+- New black-and-white icon: the command-line prompt whose cursor has become a person.
+- Development runs no longer show "Electron" (About box, microphone prompt).
+
 ### Voice assistant, after first use
 
 - Made pages open inside CLUI instead of the browser, in a sealed view (no network, no access to CLUI; files only through the system's own open and save dialogs). "Open in browser" is still there.
