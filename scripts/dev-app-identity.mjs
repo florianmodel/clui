@@ -19,7 +19,7 @@ const NAME = 'CLUI';
 if (process.platform !== 'darwin' || !fs.existsSync(plist)) process.exit(0);
 
 const read = (key) => {
-  try { return execFileSync('/usr/bin/plutil', ['-extract', key, 'raw', plist], { encoding: 'utf8' }).trim(); } catch { return ''; }
+  try { return execFileSync('/usr/bin/plutil', ['-extract', key, 'raw', plist], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
 };
 
 // The microphone prompt reads the same as in the packaged app.
@@ -31,12 +31,34 @@ let changed = false;
 // and the Dock and other system lists name that id after whichever copy they
 // saw first ("Electron"). The packaged app uses build.appId itself.
 const devId = `${pkg.build?.appId ?? 'com.clui.app'}.dev`;
-const want = { CFBundleName: NAME, CFBundleDisplayName: NAME, CFBundleIdentifier: devId, ...(micText ? { NSMicrophoneUsageDescription: micText } : {}) };
+// The base display name must equal the folder name ("Electron"): macOS shows
+// the per-language display name (CLUI, below) only for a folder the person
+// has not renamed.
+const folderName = path.basename(app, '.app');
+const want = { CFBundleName: NAME, CFBundleDisplayName: folderName, CFBundleIdentifier: devId, ...(micText ? { NSMicrophoneUsageDescription: micText } : {}) };
 for (const [key, value] of Object.entries(want)) {
   if (read(key) !== value) {
     execFileSync('/usr/bin/plutil', ['-replace', key, '-string', value, plist]);
     changed = true;
   }
+}
+
+// Finder and the Dock name a bundle after its folder ("Electron.app") unless
+// it declares a display name of its own for each language.
+if (read('LSHasLocalizedDisplayName') !== 'true') {
+  execFileSync('/usr/bin/plutil', ['-replace', 'LSHasLocalizedDisplayName', '-bool', 'YES', plist]);
+  changed = true;
+}
+const strings = `"CFBundleDisplayName" = "${NAME}";\n"CFBundleName" = "${NAME}";\n`;
+const resources = path.join(app, 'Contents', 'Resources');
+const lprojs = fs.readdirSync(resources).filter((d) => d.endsWith('.lproj'));
+if (!lprojs.includes('Base.lproj')) lprojs.push('Base.lproj');
+for (const lproj of lprojs) {
+  const file = path.join(resources, lproj, 'InfoPlist.strings');
+  if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === strings) continue;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, strings);
+  changed = true;
 }
 
 // Helpers follow the main id, as in packaged builds.
