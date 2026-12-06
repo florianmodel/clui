@@ -24,11 +24,12 @@ Removed Transcribe, Windows export and GitHub source builds to keep CLUI focused
 - When you ask for something new to be made (for example a page with a confetti animation) and agree to the plan, CLUI now makes it: a single self-contained page, opened in your browser when it is ready.
 - Everything made is kept under **Made for you** in the sidebar, where it can be opened again, shown in its folder, or moved to the Trash. Files live in `<userData>/creations/`.
 - Made pages cannot use the network: a content security policy placed ahead of the generated content allows inline code only. Only a plan the conversation already showed can be built, and the page is checked for completeness and size before it is saved.
-- Not yet: results of tool runs are not listed here, and made pages cannot read or change files.
+- Made pages that work on your own files let you choose or drop the files on the page and save the result with a download; files never leave the computer.
+- Not yet: results of tool runs are not listed here.
 
 ### Voice assistant (first version)
 
-- The app now opens on a voice screen: tap the circle, say what you need, and the assistant asks short non-technical questions, then proposes a plan. Saying "yes" or pressing **Go ahead** hands tool-shaped requests to the existing find-and-install flow. Requests the AI would handle itself are recognised but not carried out yet.
+- The app now opens on a voice screen: tap the circle, say what you need, and the assistant asks short non-technical questions, then proposes a plan. Saying "yes" or pressing **Go ahead** hands tool-shaped requests to the existing find-and-install flow. Requests the AI handles itself (explain a letter, check notes, draft a reply) are carried out: CLUI asks for the files in its own window, saying they will be sent to OpenRouter, then shows the answer with **Copy** and keeps it under **Made for you**. Text, Word-type documents (macOS), PDFs and pictures can be read, at most 5 files.
 - Hands-free: the end of each sentence is detected locally, and talking over the assistant interrupts it. One OpenAI audio model (`openai/gpt-audio-mini`, through OpenRouter) hears the recording and answers in speech; the plan is then read from the transcript by the configured OpenRouter model. If the audio model fails, the conversation continues with speech-to-text, the chat model, and text-to-speech. An OpenRouter key is required. Audio is sent to OpenRouter; nothing is processed locally.
 - The assistant never refuses a request as too big: things that would have to be built are planned under a "build" route (see **Made for you**). Broken or cut-off model replies are never shown or read aloud.
 - The microphone is the only device permission the app grants, for audio only and only to its own window.

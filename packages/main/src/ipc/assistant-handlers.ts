@@ -1,9 +1,10 @@
-import { ipcMain, shell, type BrowserWindow } from 'electron';
-import { IPCChannel, type AssistantBuildResponse, type AssistantPlanResponse, type AssistantTurnResponse, type Creation } from '@gui-bridge/shared';
+import { dialog, ipcMain, shell, type BrowserWindow } from 'electron';
+import { IPCChannel, type AssistantBuildResponse, type AssistantDoResponse, type AssistantPlanResponse, type AssistantTurnResponse, type Creation } from '@gui-bridge/shared';
 import { CreationStore, prepareCreationPage } from '../creations/CreationStore.js';
 import { creationTitle } from '../creations/CreationTitle.js';
+import { renderAnswerPage } from '../creations/AnswerPage.js';
 import { getCreationsDir } from '../paths.js';
-import { VoiceAssistant, parseTurnRequest } from '../assistant/index.js';
+import { VoiceAssistant, parseTurnRequest, readTaskFiles, taskFileExtensions, MAX_TASK_FILES } from '../assistant/index.js';
 import { resolveOpenRouterModel } from '../analyzer/OpenAIClient.js';
 import { configManager } from '../config/ConfigManager.js';
 import { assertMainFrameSender } from './security.js';
@@ -76,6 +77,49 @@ export function registerAssistantHandlers(getWindow: () => BrowserWindow | null)
       const page = prepareCreationPage(made.raw);
       const creation = creations.save({ title: creationTitle(page, made.title), page });
       return { ok: true, creation };
+    } catch (error: unknown) {
+      return { ok: false, error: error instanceof Error ? error.message : 'Something went wrong. Please try again.' };
+    } finally {
+      building = false;
+    }
+  });
+
+  // Carries out an "assistant" plan the person was shown and pressed "Go ahead"
+  // on. Files come only from CLUI's own open dialog, and the answer is kept as
+  // a page CLUI writes itself (escaped text, same lock-down as made pages).
+  ipcMain.handle(IPCChannel.ASSISTANT_DO, async (event, request: unknown): Promise<AssistantDoResponse> => {
+    assertMainFrameSender(event, getWindow());
+    const sessionId = (request as { sessionId?: unknown } | null)?.sessionId;
+    if (typeof sessionId !== 'string' || !/^[0-9a-f-]{36}$/.test(sessionId) || !assistant) {
+      return { ok: false, error: 'That conversation has ended. Start a new one.' };
+    }
+    if (building) return { ok: false, error: 'I am still working on the last thing you asked for.' };
+    building = true;
+    try {
+      const active = assistant;
+      const plan = await active.taskPlan(sessionId);
+      let paths: string[] = [];
+      if (plan.needsFiles) {
+        const win = getWindow();
+        assertMainFrameSender(event, win);
+        const picked = await dialog.showOpenDialog(win!, {
+          title: 'Choose the files for this',
+          message: 'CLUI will read the files you choose and send them to your AI service (OpenRouter) to do this.',
+          buttonLabel: 'Use these',
+          properties: ['openFile', 'multiSelections'],
+          filters: [{ name: 'Documents, PDFs and pictures', extensions: taskFileExtensions() }],
+        });
+        if (picked.canceled || picked.filePaths.length === 0) return { ok: false, canceled: true };
+        if (picked.filePaths.length > MAX_TASK_FILES) return { ok: false, error: `Please choose at most ${MAX_TASK_FILES} files.` };
+        paths = picked.filePaths;
+      }
+      const files = await readTaskFiles(paths);
+      const done = await active.carryOut(sessionId, files);
+      // The window may have gone or navigated while the answer was written.
+      assertMainFrameSender(event, getWindow());
+      const page = prepareCreationPage(renderAnswerPage(done.title, done.answer, files.map((file) => file.name)));
+      const creation = creations.save({ title: done.title, page });
+      return { ok: true, creation, answer: done.answer };
     } catch (error: unknown) {
       return { ok: false, error: error instanceof Error ? error.message : 'Something went wrong. Please try again.' };
     } finally {

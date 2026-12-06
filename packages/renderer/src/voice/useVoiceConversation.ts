@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AssistantBuildResponse, AssistantPlan, AssistantTurnResponse } from '@gui-bridge/shared';
+import type { AssistantBuildResponse, AssistantDoResponse, AssistantPlan, AssistantTurnResponse } from '@gui-bridge/shared';
 import { UtteranceDetector, rms } from './UtteranceDetector.js';
 import { recordingToWav } from './wav.js';
 
@@ -20,6 +20,8 @@ export interface VoiceConversation {
   stop: () => void;
   /** Stop listening and make what the agreed plan describes. Can be called again after a failure. */
   make: () => Promise<AssistantBuildResponse>;
+  /** Stop listening and carry out an agreed "assistant" plan. Can be called again after a failure. */
+  doTask: () => Promise<AssistantDoResponse>;
 }
 
 const POLL_MS = 50;
@@ -253,15 +255,21 @@ export function useVoiceConversation(): VoiceConversation {
     enter('idle');
   }, [enter, stopPlayback]);
 
-  const make = useCallback(async (): Promise<AssistantBuildResponse> => {
+  /**
+   * Stop listening and hand the agreed plan to main. The session is detached
+   * first so stopping the microphone does not end it, and is kept until the
+   * call succeeds, so a failure can be tried again.
+   */
+  const handOver = useCallback(async <T extends { ok: boolean; error?: string }>(
+    call: (sessionId: string) => Promise<T>,
+  ): Promise<T | { ok: false; error: string }> => {
     const sessionId = sessionRef.current ?? buildSessionRef.current;
     if (!sessionId) return { ok: false, error: 'That conversation has ended. Start a new one.' };
-    // Detach the session first so stopping the microphone does not end it.
     sessionRef.current = null;
     buildSessionRef.current = sessionId;
     stop();
     try {
-      const result = await window.electronAPI.assistant.build({ sessionId });
+      const result = await call(sessionId);
       if (result.ok) {
         buildSessionRef.current = null;
         void window.electronAPI.assistant.end({ sessionId }).catch(() => {});
@@ -271,6 +279,16 @@ export function useVoiceConversation(): VoiceConversation {
       return { ok: false, error: 'Something went wrong. Please try again.' };
     }
   }, [stop]);
+
+  const make = useCallback(
+    (): Promise<AssistantBuildResponse> => handOver((sessionId) => window.electronAPI.assistant.build({ sessionId })),
+    [handOver],
+  );
+
+  const doTask = useCallback(
+    (): Promise<AssistantDoResponse> => handOver((sessionId) => window.electronAPI.assistant.do({ sessionId })),
+    [handOver],
+  );
 
   const start = useCallback(async () => {
     if (phaseRef.current !== 'idle') return;
@@ -324,5 +342,5 @@ export function useVoiceConversation(): VoiceConversation {
   // Release the microphone when the screen goes away.
   useEffect(() => stop, [stop]);
 
-  return { phase, said, level, plan, confirmed, error, needsKey, start, stop, make };
+  return { phase, said, level, plan, confirmed, error, needsKey, start, stop, make, doTask };
 }

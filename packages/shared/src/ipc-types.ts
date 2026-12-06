@@ -129,6 +129,7 @@ export enum IPCChannel {
   ASSISTANT_PLAN = 'assistant:plan',
   ASSISTANT_END = 'assistant:end',
   ASSISTANT_BUILD = 'assistant:build',
+  ASSISTANT_DO = 'assistant:do',
   CREATIONS_LIST = 'creations:list',
   CREATIONS_OPEN = 'creations:open',
   CREATIONS_SHOW = 'creations:show',

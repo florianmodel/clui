@@ -1,13 +1,18 @@
 import { randomUUID } from 'crypto';
 import type { AssistantPlan, AssistantPlanResponse, AssistantRoute, AssistantTurnRequest, AssistantTurnResponse } from '@gui-bridge/shared';
 import { VOICE_MODELS } from '../analyzer/models.js';
-import { ASSISTANT_GREETING, ASSISTANT_SYSTEM_PROMPT, BUILD_SYSTEM_PROMPT, NOTHING_HEARD, NOTHING_HEARD_AGAIN, PLAN_EXTRACTION_PROMPT, SPEECH_SYSTEM_PROMPT } from './prompt.js';
+import { ASSISTANT_GREETING, ASSISTANT_SYSTEM_PROMPT, BUILD_SYSTEM_PROMPT, NOTHING_HEARD, NOTHING_HEARD_AGAIN, PLAN_EXTRACTION_PROMPT, SPEECH_SYSTEM_PROMPT, TASK_SYSTEM_PROMPT } from './prompt.js';
+import type { TaskAttachment } from './TaskFiles.js';
 
 const API = 'https://openrouter.ai/api/v1';
 const REQUEST_TIMEOUT_MS = 45_000;
 /** Making a whole page takes far longer than a spoken reply. */
 const BUILD_TIMEOUT_MS = 240_000;
 const BUILD_MAX_TOKENS = 24_000;
+const TASK_TIMEOUT_MS = 180_000;
+const TASK_MAX_TOKENS = 8_000;
+/** The longest answer to an "assistant" task that is kept. */
+export const MAX_TASK_ANSWER_CHARS = 40_000;
 
 export const MAX_AUDIO_BYTES = 8 * 1024 * 1024;
 export const MAX_TEXT_CHARS = 500;
@@ -355,6 +360,64 @@ export class VoiceAssistant {
     const content = result.choices?.[0]?.message?.content;
     if (typeof content !== 'string' || !content.trim()) throw new Error('Nothing was made. Please try again.');
     return { title: plan.summary, raw: content };
+  }
+
+  /**
+   * The agreed "assistant" plan of a conversation, once any spoken turn has
+   * been worked out. Throws when the conversation has no such plan.
+   */
+  async taskPlan(sessionId: string): Promise<AssistantPlan> {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new Error('That conversation has ended. Start a new one.');
+    await session.pending;
+    if (session.analysis) await session.analysis;
+    const plan = session.proposedPlan;
+    if (!plan || plan.route !== 'assistant') throw new Error('There is nothing to do yet.');
+    return plan;
+  }
+
+  /**
+   * Carry out an "assistant" plan this conversation already showed. The task
+   * comes from the main-owned history and plan, never from the renderer; the
+   * files are the ones the person picked in CLUI's own dialog. Returns the
+   * model's answer as text, bounded in length.
+   */
+  async carryOut(sessionId: string, files: TaskAttachment[]): Promise<{ title: string; answer: string }> {
+    const plan = await this.taskPlan(sessionId);
+    const session = this.sessions.get(sessionId)!;
+    session.lastUsed = this.now();
+
+    const transcript = session.history
+      .map((message) => `${message.role === 'user' ? 'Person' : 'Assistant'}: ${message.content}`)
+      .join('\n');
+    const intro = `CONVERSATION\n${transcript}\n\nAGREED PLAN\n${plan.summary}\n${plan.steps.map((step) => `- ${step}`).join('\n')}`
+      + (files.length > 0 ? `\n\nFILES THE PERSON CHOSE: ${files.map((file) => file.name).join(', ')}` : '');
+    const parts: unknown[] = [{ type: 'text', text: intro }];
+    for (const file of files) {
+      if (file.kind === 'text') {
+        parts.push({ type: 'text', text: `FILE "${file.name}"${file.truncated ? ' (only the beginning, it is long)' : ''}\n<<<\n${file.text}\n>>>` });
+      } else if (file.kind === 'pdf') {
+        parts.push({ type: 'file', file: { filename: file.name, file_data: file.dataUrl } });
+      } else {
+        parts.push({ type: 'text', text: `PICTURE "${file.name}":` });
+        parts.push({ type: 'image_url', image_url: { url: file.dataUrl } });
+      }
+    }
+
+    const response = await this.post('/chat/completions', {
+      model: this.options.chatModel,
+      max_tokens: TASK_MAX_TOKENS,
+      messages: [
+        { role: 'system', content: TASK_SYSTEM_PROMPT },
+        { role: 'user', content: parts },
+      ],
+    }, TASK_TIMEOUT_MS);
+    const result = await response.json() as { choices?: Array<{ message?: { content?: unknown } }> };
+    const content = result.choices?.[0]?.message?.content;
+    if (typeof content !== 'string' || !content.trim()) throw new Error('Nothing came back. Please try again.');
+    // eslint-disable-next-line no-control-regex
+    const answer = content.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, MAX_TASK_ANSWER_CHARS);
+    return { title: plan.summary, answer };
   }
 
   /** The plan for the latest turn; waits for the analysis in speech mode. */

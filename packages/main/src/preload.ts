@@ -223,6 +223,7 @@ const api: ElectronAPI = {
     turn: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_TURN, req),
     plan: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_PLAN, req),
     build: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_BUILD, req),
+    do: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_DO, req),
     end: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_END, req),
   },
   openrouterAuth: {

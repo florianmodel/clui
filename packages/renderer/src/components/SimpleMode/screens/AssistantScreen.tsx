@@ -16,10 +16,13 @@ interface Props {
   onCreated: (creation: Creation) => void;
 }
 
+/** "build" makes a page; "task" reads, checks or writes and keeps the answer as a page. */
+type Kind = 'build' | 'task';
+
 type Making =
-  | { state: 'working'; plan: AssistantPlan }
-  | { state: 'done'; creation: Creation }
-  | { state: 'failed'; plan: AssistantPlan; error: string };
+  | { state: 'working'; plan: AssistantPlan; kind: Kind }
+  | { state: 'done'; creation: Creation; answer?: string }
+  | { state: 'failed'; plan: AssistantPlan; kind: Kind; error: string };
 
 const STATUS: Record<VoicePhase, string> = {
   idle: 'Tap to talk',
@@ -30,7 +33,6 @@ const STATUS: Record<VoicePhase, string> = {
 };
 
 const CANNOT_HELP = 'This is outside what I can help with right now. You can type what you need instead.';
-const NOT_YET = 'I understand what you need, but I can’t do this part on my own yet. You can type it instead.';
 
 export function AssistantScreen({ onFindTool, onTypeInstead, onNeedKey, onCreated }: Props) {
   const voice = useVoiceConversation();
@@ -40,16 +42,32 @@ export function AssistantScreen({ onFindTool, onTypeInstead, onNeedKey, onCreate
   const working = making?.state === 'working';
 
   async function makeIt(plan: AssistantPlan) {
-    setMaking({ state: 'working', plan });
+    setMaking({ state: 'working', plan, kind: 'build' });
     const result = await voice.make();
     if (result.ok && result.creation) {
       setMaking({ state: 'done', creation: result.creation });
       onCreated(result.creation);
       void window.electronAPI.creations.open({ id: result.creation.id });
     } else {
-      setMaking({ state: 'failed', plan, error: result.error ?? '' });
+      setMaking({ state: 'failed', plan, kind: 'build', error: result.error ?? '' });
     }
   }
+
+  async function doIt(plan: AssistantPlan) {
+    setMaking({ state: 'working', plan, kind: 'task' });
+    const result = await voice.doTask();
+    if (result.ok && result.creation) {
+      setMaking({ state: 'done', creation: result.creation, answer: result.answer });
+      onCreated(result.creation);
+    } else if ('canceled' in result && result.canceled) {
+      // No files chosen: back to the plan, nothing lost.
+      setMaking(null);
+    } else {
+      setMaking({ state: 'failed', plan, kind: 'task', error: result.error ?? '' });
+    }
+  }
+
+  const retry = (failed: { plan: AssistantPlan; kind: Kind }) => void (failed.kind === 'build' ? makeIt(failed.plan) : doIt(failed.plan));
 
   function goAhead(plan: AssistantPlan) {
     if (plan.route === 'tool' && plan.searchQuery) {
@@ -61,8 +79,12 @@ export function AssistantScreen({ onFindTool, onTypeInstead, onNeedKey, onCreate
       void makeIt(plan);
       return;
     }
+    if (plan.route === 'assistant') {
+      void doIt(plan);
+      return;
+    }
     voice.stop();
-    setNotice(plan.route === 'assistant' ? NOT_YET : CANNOT_HELP);
+    setNotice(CANNOT_HELP);
   }
 
   // Saying "yes" to the plan is the same as pressing the button.
@@ -99,19 +121,35 @@ export function AssistantScreen({ onFindTool, onTypeInstead, onNeedKey, onCreate
 
       <VoiceOrb phase={phase} level={voice.level} onClick={toggle} label={active ? 'Stop the conversation' : 'Start talking'} />
       <div className="assistant__status" role="status" aria-live="polite">
-        {working ? 'Making it' : STATUS[voice.phase]}
+        {working ? (making.kind === 'build' ? 'Making it' : 'Working on it') : STATUS[voice.phase]}
       </div>
 
       {voice.said && idle && <p className="assistant__said">{voice.said}</p>}
 
       {working && (
         <div className="assistant__card">
-          <Progress label="Making your page" />
-          <p className="ui-small ui-muted">This can take a minute or two. Keep this window open.</p>
+          <Progress label={making.kind === 'build' ? 'Making your page' : 'Working on it'} />
+          <p className="ui-small ui-muted">
+            {making.kind === 'task' && making.plan.needsFiles ? 'Choose the files in the window that opens. ' : ''}
+            This can take a minute or two. Keep this window open.
+          </p>
         </div>
       )}
 
-      {making?.state === 'done' && (
+      {making?.state === 'done' && making.answer !== undefined && (
+        <div className="ui-card assistant__card assistant__card--wide">
+          <div className="ui-h3">{making.creation.title}</div>
+          <div className="assistant__answer">{making.answer}</div>
+          <p className="ui-small ui-muted">It’s also kept under Your things.</p>
+          <div className="assistant__actions">
+            <Button variant="primary" onClick={() => void window.electronAPI.clipboard.write(making.answer ?? '')}>Copy</Button>
+            <Button icon="external" onClick={() => void window.electronAPI.creations.open({ id: making.creation.id })}>Open as a page</Button>
+            <Button onClick={() => { setMaking(null); void voice.start(); }}>Something else</Button>
+          </div>
+        </div>
+      )}
+
+      {making?.state === 'done' && making.answer === undefined && (
         <div className="ui-card assistant__card">
           <div className="ui-h3">It’s ready: {making.creation.title}</div>
           <p className="ui-small ui-muted">You can find it again under Your things.</p>
@@ -124,11 +162,13 @@ export function AssistantScreen({ onFindTool, onTypeInstead, onNeedKey, onCreate
       {making?.state === 'failed' && (
         <div className="assistant__notice">
           <Notice tone="danger">
-            CLUI couldn’t make your page. Try again, or start over with a different description.
+            {making.kind === 'build'
+              ? 'CLUI couldn’t make your page. Try again, or start over with a different description.'
+              : 'CLUI couldn’t finish this. Try again, or start over.'}
           </Notice>
           {making.error && <Disclosure label="Details"><p className="ui-small ui-muted ui-mono">{making.error}</p></Disclosure>}
           <div className="assistant__actions" style={{ marginTop: 12 }}>
-            <Button variant="primary" onClick={() => void makeIt(making.plan)}>Try again</Button>
+            <Button variant="primary" onClick={() => retry(making)}>Try again</Button>
             <Button onClick={() => { setMaking(null); void voice.start(); }}>Start over</Button>
           </div>
         </div>
