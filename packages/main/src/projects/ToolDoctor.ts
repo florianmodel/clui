@@ -22,9 +22,9 @@ export interface ToolRepairNotice {
 
 export interface ToolDoctorDeps<Meta> {
   /** Run the tool's own verify command with a short timeout. */
-  probe(meta: Meta): Promise<ProbeResult>;
+  probe(meta: Meta, signal?: AbortSignal): Promise<ProbeResult>;
   /** Reinstall from the main-owned recipe. Throws on failure. */
-  reinstall(meta: Meta, onLog: (line: string) => void): Promise<void>;
+  reinstall(meta: Meta, onLog: (line: string) => void, signal?: AbortSignal): Promise<void>;
   /** Stable id used to cache and de-duplicate. */
   idOf(meta: Meta): string;
   now?: () => number;
@@ -57,38 +57,41 @@ export class ToolDoctor<Meta> {
     if (id) this.healthyUntil.delete(id); else this.healthyUntil.clear();
   }
 
-  async check(meta: Meta, options: { force?: boolean } = {}): Promise<ProbeResult> {
+  async check(meta: Meta, options: { force?: boolean; signal?: AbortSignal } = {}): Promise<ProbeResult> {
     const id = this.deps.idOf(meta);
     if (!options.force && (this.healthyUntil.get(id) ?? 0) > this.now()) return { status: 'healthy' };
     let result: ProbeResult;
     try {
-      result = await this.deps.probe(meta);
+      result = await this.deps.probe(meta, options.signal);
     } catch (err: unknown) {
       result = { status: 'broken', reason: err instanceof Error ? err.message : String(err) };
     }
+    options.signal?.throwIfAborted();
     if (result.status === 'healthy') this.healthyUntil.set(id, this.now() + this.ttl);
     else this.healthyUntil.delete(id);
     return result;
   }
 
   /** Reinstall, then check again. Concurrent calls for one tool share one repair. */
-  repair(meta: Meta, onLog: (line: string) => void = () => {}): Promise<RepairOutcome> {
+  repair(meta: Meta, onLog: (line: string) => void = () => {}, signal?: AbortSignal): Promise<RepairOutcome> {
     const id = this.deps.idOf(meta);
     const running = this.repairs.get(id);
     if (running) return running;
-    const job = this.doRepair(meta, onLog).finally(() => this.repairs.delete(id));
+    const job = this.doRepair(meta, onLog, signal).finally(() => this.repairs.delete(id));
     this.repairs.set(id, job);
     return job;
   }
 
-  private async doRepair(meta: Meta, onLog: (line: string) => void): Promise<RepairOutcome> {
+  private async doRepair(meta: Meta, onLog: (line: string) => void, signal?: AbortSignal): Promise<RepairOutcome> {
     this.healthyUntil.delete(this.deps.idOf(meta));
     try {
-      await this.deps.reinstall(meta, onLog);
+      signal?.throwIfAborted();
+      await this.deps.reinstall(meta, onLog, signal);
     } catch (err: unknown) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
-    const after = await this.check(meta, { force: true });
+    signal?.throwIfAborted();
+    const after = await this.check(meta, { force: true, signal });
     if (after.status === 'broken') return { ok: false, error: after.reason };
     return { ok: true };
   }
@@ -97,12 +100,15 @@ export class ToolDoctor<Meta> {
    * Before a run: make sure the tool works, repairing it first if it does not.
    * `name` is the tool's display name for the messages the person sees.
    */
-  async ensureHealthy(meta: Meta, name: string, notify: (notice: ToolRepairNotice) => void = () => {}): Promise<EnsureResult> {
-    const first = await this.check(meta);
+  async ensureHealthy(meta: Meta, name: string, notify: (notice: ToolRepairNotice) => void = () => {}, signal?: AbortSignal): Promise<EnsureResult> {
+    signal?.throwIfAborted();
+    const first = await this.check(meta, { signal });
+    signal?.throwIfAborted();
     if (first.status !== 'broken') return { ok: true };
 
     notify({ state: 'repairing', message: `CLUI is repairing ${name}…` });
-    const outcome = await this.repair(meta);
+    const outcome = await this.repair(meta, undefined, signal);
+    signal?.throwIfAborted();
     if (outcome.ok) {
       notify({ state: 'repaired', message: `${name} is working again.` });
       return { ok: true, repaired: true };

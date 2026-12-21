@@ -12,6 +12,7 @@ import { IPCChannel } from '@gui-bridge/shared';
 import type { DockerStatusEvent } from '@gui-bridge/shared';
 import { DockerHealthMonitor } from './docker/DockerHealthMonitor.js';
 import { getUserDataDir } from './paths.js';
+import { errorLogger } from './ErrorLogger.js';
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
 
@@ -178,6 +179,7 @@ app.whenReady().then(() => {
   }
 
   migrateOldDataIfNeeded();
+  void errorLogger.getAll();
   registerIpcHandlers(getWindow);
   registerAssistantHandlers(getWindow);
   registerOpenRouterAuthHandlers(getWindow);

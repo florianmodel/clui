@@ -42,6 +42,7 @@ export class ClickIntrospector {
   async introspect(
     image: string,
     entrypoint: string,
+    signal?: AbortSignal,
   ): Promise<{ arguments: ArgumentInfo[]; subcommands: SubcommandInfo[]; error?: string }> {
     const script =
       this.framework === 'typer'
@@ -53,7 +54,7 @@ export class ClickIntrospector {
       ['python', script, entrypoint],
       {
         extraVolumes: [{ hostPath: this.scriptsDir, containerPath: '/analyzer', readOnly: true }],
-        timeout: 30_000,
+        timeout: 30_000, signal,
       },
       () => {},
     );

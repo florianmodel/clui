@@ -8,3 +8,5 @@
 .assistant__notice { width: 100%; max-width: 440px; text-align: left; }
 .assistant__card--wide { max-width: 620px; }
 .assistant__answer { max-height: 50vh; overflow-y: auto; white-space: pre-wrap; font-size: var(--fs-sm); line-height: 1.6; user-select: text; }
+.assistant__transcript { list-style: none; padding: 0; margin: 0; max-height: 36vh; overflow-y: auto; font-size: var(--fs-sm); }
+.assistant__transcript p { margin: 6px 0; overflow-wrap: anywhere; }

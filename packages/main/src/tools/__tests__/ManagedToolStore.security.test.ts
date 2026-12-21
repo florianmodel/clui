@@ -295,13 +295,12 @@ describe('ManagedToolStore', () => {
   it('cancels an in-flight download and installs nothing', async () => {
     const bin = machO();
     const entry = entryFor(bin, 'binary');
-    let store!: ManagedToolStore;
     const fetcher = vi.fn(async (_url: unknown, init?: RequestInit) => {
       store.cancel('p1');
       if (init?.signal?.aborted) throw new DOMException('This operation was aborted', 'AbortError');
       return new Response(new Uint8Array(bin));
     }) as unknown as typeof fetch;
-    store = new ManagedToolStore(root, { target: 'darwin-arm64', entries: [entry], fetcher });
+    const store: ManagedToolStore = new ManagedToolStore(root, { target: 'darwin-arm64', entries: [entry], fetcher });
     await expect(store.install(entry, 'p1')).rejects.toThrow('Tool download canceled');
     expect(listFiles(root)).toEqual([]);
     expect(store.cancel('p1')).toBe(false);

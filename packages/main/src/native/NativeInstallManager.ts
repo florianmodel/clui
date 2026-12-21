@@ -48,21 +48,27 @@ export class NativeInstallManager {
   }
 
   /** Check if a binary is on PATH and optionally capture its version. */
-  async isInstalled(binary: string, versionArgs = ['--version']): Promise<BinaryCheck> {
+  async isInstalled(binary: string, versionArgs = ['--version'], signal?: AbortSignal): Promise<BinaryCheck> {
+    signal?.throwIfAborted();
     try {
       const binPath = await this.which(binary);
+      signal?.throwIfAborted();
       if (!binPath) return { installed: false };
 
       try {
         const { stdout: ver } = await execFileAsync(binPath, versionArgs, {
           timeout: 15_000,
+          signal,
           env: { ...process.env, PATH: executableSearchPath() },
         });
-        return { installed: true, path: binPath, version: ver.trim().split('\n')[0] };
+        signal?.throwIfAborted();
+        return { installed: true, path: binPath, version: ver.trim().split('\n')[0] || undefined };
       } catch {
+        signal?.throwIfAborted();
         return { installed: true, path: binPath };
       }
     } catch {
+      signal?.throwIfAborted();
       return { installed: false };
     }
   }
@@ -169,8 +175,8 @@ export class NativeInstallManager {
   }
 
   /** Verify the binary works after install. Returns version string on success. */
-  async verify(entry: KnownToolEntry): Promise<string | null> {
-    const check = await this.isInstalled(entry.binary, entry.verifyArgs);
+  async verify(entry: KnownToolEntry, signal?: AbortSignal): Promise<string | null> {
+    const check = await this.isInstalled(entry.binary, entry.verifyArgs, signal);
     return check.installed ? (check.version ?? 'installed') : null;
   }
 

@@ -23,10 +23,16 @@ export class ProjectCloner {
     owner: string,
     repo: string,
     onProgress: (msg: string) => void,
+    signal?: AbortSignal,
+    destinationRoot?: string,
   ): Promise<{ repoDir: string; commitSha?: string }> {
+    signal?.throwIfAborted();
     this.assertValidGitHubRepo(owner, repo);
     const projectId = `${owner}--${repo}`;
-    const projectDir = path.join(this.projectsDir, projectId);
+    // Installations use a private staging root. Never update the live clone
+    // before the replacement has been verified.
+    const projectDir = destinationRoot ?? path.join(this.projectsDir, projectId);
+    this.assertInsideProjectsDir(projectDir);
     const targetDir = path.join(projectDir, 'repo');
 
     if (fs.existsSync(targetDir)) {
@@ -36,15 +42,17 @@ export class ProjectCloner {
       if (fs.existsSync(gitDir) && fs.existsSync(headFile)) {
         // .git and HEAD exist — check if the repo is actually usable
         const sha = await this.getHeadSha(targetDir);
+        signal?.throwIfAborted();
         if (sha) {
           // Valid clone — pull latest
           onProgress('Updating existing clone…');
           try {
             await execFileAsync('git', ['-C', targetDir, 'pull', '--ff-only'], {
-              timeout: 60_000,
+              timeout: 60_000, signal,
             });
             onProgress('Repository updated.');
           } catch {
+            signal?.throwIfAborted();
             // Pull failed (e.g. diverged history) — keep current clone as-is
             onProgress('Using existing clone (pull skipped).');
           }
@@ -62,6 +70,7 @@ export class ProjectCloner {
     fs.mkdirSync(projectDir, { recursive: true });
     await this.cleanupStaleTempClones(projectDir);
 
+    signal?.throwIfAborted();
     // --template= prevents git from copying Homebrew/system template files into .git/
     // during init (description, hooks, info/exclude).  On macOS/APFS there is a brief
     // window after `mkdir .git` where those files aren't yet accessible, causing ENOENT
@@ -70,17 +79,20 @@ export class ProjectCloner {
 
     let cloneDir = this.createTempCloneDir(projectDir);
     try {
-      await this.cloneIntoDir(owner, repo, cloneDir);
+      await this.cloneIntoDir(owner, repo, cloneDir, signal);
     } catch {
       // First attempt failed (APFS timing race or leftover files from parallel process).
       // Clean up whatever git left behind and retry once after a longer settle time.
-      onProgress('Clone failed — cleaning up and retrying…');
       await this.forceRemove(cloneDir);
+      signal?.throwIfAborted();
+      onProgress('Clone failed — retrying…');
       await new Promise<void>((r) => setTimeout(r, 800));
+      signal?.throwIfAborted();
       cloneDir = this.createTempCloneDir(projectDir);
-      await this.cloneIntoDir(owner, repo, cloneDir);
+      await this.cloneIntoDir(owner, repo, cloneDir, signal);
     }
 
+    signal?.throwIfAborted();
     if (fs.existsSync(targetDir)) {
       await this.forceRemove(targetDir);
       await new Promise<void>((r) => setTimeout(r, 200));
@@ -145,14 +157,14 @@ export class ProjectCloner {
     return fs.mkdtempSync(path.join(projectDir, '.repo-clone-'));
   }
 
-  private async cloneIntoDir(owner: string, repo: string, targetDir: string): Promise<void> {
+  private async cloneIntoDir(owner: string, repo: string, targetDir: string, signal?: AbortSignal): Promise<void> {
     this.assertInsideProjectsDir(targetDir);
     const cloneArgs = [
       'clone', '--depth', '1', '--template=',
       `https://github.com/${owner}/${repo}.git`,
       targetDir,
     ];
-    await execFileAsync('git', cloneArgs, { timeout: 120_000 });
+    await execFileAsync('git', cloneArgs, { timeout: 120_000, signal });
   }
 
   private async cleanupStaleTempClones(projectDir: string): Promise<void> {

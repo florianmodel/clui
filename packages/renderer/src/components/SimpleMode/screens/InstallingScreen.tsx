@@ -1,5 +1,7 @@
-import { useState, useEffect, useRef } from 'react';
+import { ReportProblem } from '../../common/FeedbackSection.js';
+import { useEffectEvent, useState, useEffect, useRef } from 'react';
 import type { InstallProgressEvent, SearchResult } from '@gui-bridge/shared';
+import { matchCatalogJob } from '@gui-bridge/shared';
 import { Button, Disclosure, Icon, LogBox, Notice, Progress } from '../../ui/index.js';
 import { isCancelMessage, isMissingKeyError } from './flowUtils.js';
 import { useT, type MessageKey } from '../../../i18n/index.js';
@@ -64,11 +66,15 @@ export function InstallingScreen({ owner, repo, projectName, searchResult, inten
   const [cancelFailed, setCancelFailed] = useState(false);
   const [modelPercent, setModelPercent] = useState<number | null>(null);
   const [elapsed, setElapsed] = useState(0);
+  const preparing = useRef(false);
   const onNeedKeyRef = useRef(onNeedKey);
   onNeedKeyRef.current = onNeedKey;
   const onBackRef = useRef(onBack);
   onBackRef.current = onBack;
 
+  // Read current labels and callbacks without restarting installation on a language change.
+  const onReady = useEffectEvent(onComplete);
+  const label = useEffectEvent(t);
   useEffect(() => {
     setFailure(null);
     setIsCanceling(false);
@@ -76,22 +82,55 @@ export function InstallingScreen({ owner, repo, projectName, searchResult, inten
     setModelPercent(null);
     setStage('cloning');
     setElapsed(0);
-    setLogLines([`[${new Date().toLocaleTimeString()}] ${t('setup.install.logStart', { name: `${owner}/${repo}` })}`]);
+    setLogLines([`[${new Date().toLocaleTimeString()}] ${label('setup.install.logStart', { name: `${owner}/${repo}` })}`]);
     let completeTimer: ReturnType<typeof setTimeout> | undefined;
+    let verificationTimer: ReturnType<typeof setTimeout> | undefined;
     let finished = false;
+    let verifying = false;
     const startedAt = Date.now();
     const ticker = setInterval(() => setElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000);
 
     function fail(text: string) {
       if (finished) return;
-      if (isCancelMessage(text)) { finished = true; onBackRef.current(); return; }
+      finished = true;
+      clearInterval(ticker);
+      if (isCancelMessage(text.replace(/^Installation failed: /, ''))) { finished = true; onBackRef.current(); return; }
       setFailure(text);
       if (isMissingKeyError(text)) onNeedKeyRef.current();
     }
 
+    async function verifyCompletion() {
+      if (finished || verifying) return;
+      verifying = true;
+      try {
+        const saved = await window.electronAPI.projects.get({ projectId });
+        if (finished) return;
+        if (!saved.ok || !saved.meta) {
+          fail(saved.error ?? label('setup.install.failed'));
+          return;
+        }
+        finished = true;
+        clearInterval(ticker);
+        if (saved.meta.status !== 'ready' || (saved.meta.projectType !== 'web-app' && !saved.schema)) {
+          // The project screen explains what needs attention.
+          onReady(projectId);
+          return;
+        }
+        setStage('complete');
+        completeTimer = setTimeout(() => onReady(projectId), 800);
+      } catch (error) {
+        fail(error instanceof Error ? error.message : label('setup.install.failed'));
+      } finally {
+        verifying = false;
+      }
+    }
+
     // Fresh install, or UI generation for an already-installed project with no screen yet.
+    preparing.current = true;
     void window.electronAPI.projects.get({ projectId }).then((existing) => {
-      if (existing.ok && existing.meta?.status === 'no-schema') {
+      if (finished || !preparing.current) return;
+      preparing.current = false;
+      if (existing.ok && existing.meta?.status === 'no-schema' && !matchCatalogJob(intent ?? '')) {
         return window.electronAPI.projects.generateUi({ projectId });
       }
       return window.electronAPI.projects.install({
@@ -108,22 +147,24 @@ export function InstallingScreen({ owner, repo, projectName, searchResult, inten
         },
       });
     }).then((res) => {
-      const r = res as { ok?: boolean; error?: string } | undefined;
-      if (r && r.ok === false && r.error) fail(r.error);
-    }).catch((err) => fail(err instanceof Error ? err.message : t('setup.install.failed')));
+      if (finished || !res) return;
+      const r = res as { ok?: boolean; error?: string };
+      if (r.ok === false) fail(r.error ?? label('setup.install.failed'));
+      else if (r.ok) void verifyCompletion();
+      else fail(label('setup.install.failed'));
+    }).catch((err) => fail(err instanceof Error ? err.message : label('setup.install.failed')));
 
     const cleanup = window.electronAPI.on.installProgress((event: InstallProgressEvent) => {
-      if (event.projectId !== projectId) return;
+      if (finished || event.projectId !== projectId) return;
       setMessage(event.message);
       setLogLines((lines) => [...lines, `[${new Date().toLocaleTimeString()}] [${event.stage}] ${event.message}`].slice(-500));
       const percent = event.message.match(/Progress:\s*(\d+)%/i);
       if (percent) setModelPercent(Number(percent[1]));
 
       if (event.stage === 'complete') {
-        finished = true;
-        setStage('complete');
-        clearInterval(ticker);
-        completeTimer = setTimeout(() => onComplete(projectId), 800);
+        // The install response may still be pending. Verify after a short
+        // delay if it never arrives, and never trust the event as proof of readiness.
+        if (!verificationTimer) verificationTimer = setTimeout(() => void verifyCompletion(), 1500);
       } else if (event.stage === 'error') {
         clearInterval(ticker);
         fail(event.message);
@@ -137,10 +178,16 @@ export function InstallingScreen({ owner, repo, projectName, searchResult, inten
       cleanup();
       clearInterval(ticker);
       if (completeTimer) clearTimeout(completeTimer);
+      if (verificationTimer) clearTimeout(verificationTimer);
     };
-  }, [attempt]);
+  }, [attempt, projectId, owner, repo, intent, searchResult, projectName]);
 
   async function cancelInstallation() {
+    if (preparing.current) {
+      preparing.current = false;
+      onBack();
+      return;
+    }
     setIsCanceling(true);
     setCancelFailed(false);
     try {
@@ -155,6 +202,29 @@ export function InstallingScreen({ owner, repo, projectName, searchResult, inten
     }
   }
 
+  const needsDocker = failure?.endsWith('Docker is unavailable.');
+  const [startingDocker, setStartingDocker] = useState(false);
+  useEffect(() => {
+    if (!startingDocker) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = Date.now() + 60_000;
+    async function check() {
+      const ready = await window.electronAPI.docker.checkHealth().then(h => h.ok).catch(() => false);
+      if (!active) return;
+      if (ready || Date.now() >= deadline) {
+        setStartingDocker(false);
+        if (ready) setAttempt(v => v + 1);
+      } else {
+        timer = setTimeout(check, 1500);
+      }
+    }
+    void window.electronAPI.files.open('/Applications/Docker.app').then(() => {
+      if (active) void check();
+    }).catch(() => { if (active) setStartingDocker(false); });
+    return () => { active = false; clearTimeout(timer); };
+  }, [startingDocker]);
+
   const currentStep = STAGE_STEP[stage] ?? 0;
   const isComplete = stage === 'complete';
   const progress = modelPercent !== null && stage === 'installing'
@@ -167,14 +237,16 @@ export function InstallingScreen({ owner, repo, projectName, searchResult, inten
         <>
           <h1 className="ui-h1">{goal ? t('setup.install.failTitleGoal') : t('setup.install.failTitle', { name: projectName })}</h1>
           <Notice tone="danger">
-            {isMissingKeyError(failure)
+            {needsDocker ? t('setup.install.docker') : isMissingKeyError(failure)
               ? t('setup.install.needKey')
               : goal
                 ? t('setup.install.failGoal')
                 : t('setup.install.failTool')}
           </Notice>
           <div className="ui-row">
-            <Button variant="primary" onClick={() => setAttempt((v) => v + 1)}>{t('common.tryAgain')}</Button>
+            {needsDocker
+              ? <Button variant="primary" loading={startingDocker} onClick={() => setStartingDocker(true)}>{t('shell.settings.dockerStart')}</Button>
+              : <Button variant="primary" onClick={() => setAttempt((v) => v + 1)}>{t('common.tryAgain')}</Button>}
             <Button variant="secondary" onClick={onBack}>{t('common.back')}</Button>
           </div>
         </>
@@ -215,6 +287,7 @@ export function InstallingScreen({ owner, repo, projectName, searchResult, inten
         </>
       )}
 
+      {failure && <ReportProblem area="setup" error={failure} />}
       <Disclosure label={t('setup.details')}>
         <div className="ui-stack">
           <div className="ui-row" style={{ justifyContent: 'space-between' }}>

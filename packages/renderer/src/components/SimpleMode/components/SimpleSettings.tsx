@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { APP_LANGUAGES, DEFAULT_OPENROUTER_MODEL, languageInfo } from '@gui-bridge/shared';
+import { APP_LANGUAGES, DEFAULT_OPENROUTER_MODEL, WORKFLOW_MODEL, languageInfo } from '@gui-bridge/shared';
 import type { AppConfig, LanguageSetting, LLMProvider } from '@gui-bridge/shared';
 import { Dialog, Button, Disclosure, IconButton, Field } from '../../ui/index.js';
 import { FeedbackSection } from '../../common/FeedbackSection.js';
@@ -8,6 +8,7 @@ import { systemLanguage, useLanguage } from '../../../i18n/index.js';
 import './AIKeyForm.css';
 
 interface Props {
+  showDocker?: boolean;
   theme: 'dark' | 'light';
   onClose: () => void;
   onToggleTheme: () => void;
@@ -16,10 +17,12 @@ interface Props {
 
 const DOCKER_APP_PATH = '/Applications/Docker.app';
 
-export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassic }: Props) {
+export function SimpleSettings({ showDocker, theme, onClose, onToggleTheme, onSwitchToClassic }: Props) {
   const { t, setting: languageSetting, setSetting: setLanguageSetting } = useLanguage();
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [editingKey, setEditingKey] = useState(false);
+  const [savingRepair, setSavingRepair] = useState(false);
+  const [repairError, setRepairError] = useState(false);
   const [model, setModel] = useState('');
   const [modelMsg, setModelMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [dockerStatus, setDockerStatus] = useState<'checking' | 'ok' | 'error'>('checking');
@@ -48,6 +51,19 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
   const provider = (config?.llmProvider as LLMProvider | undefined) ?? 'openrouter';
   const connected = !!config && !!config[PROVIDER_INFO[provider].keyField];
 
+  async function saveAutoRepair(enabled: boolean) {
+    setSavingRepair(true);
+    setRepairError(false);
+    try {
+      await window.electronAPI.config.set({ autoRepair: enabled });
+      setConfig((current) => current && { ...current, autoRepair: enabled });
+    } catch {
+      setRepairError(true);
+    } finally {
+      setSavingRepair(false);
+    }
+  }
+
   async function saveModel() {
     setModelMsg(null);
     try {
@@ -63,6 +79,7 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
   return (
     <Dialog title={t('shell.settings.title')} onClose={onClose} width={480}>
       <div className="aiset__body">
+        {showDocker && <p role="status">{t('shell.thing.needsDocker')}</p>}
         <section className="aiset__section">
           <Field label={t('common.language')}>
             {({ inputId, describedBy }) => (
@@ -95,12 +112,26 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
           {editingKey && (
             <AIKeyForm onConnected={() => { setEditingKey(false); void loadConfig(); }} />
           )}
+          <div className="ui-stack">
+            <label>
+              <input
+                type="checkbox"
+                checked={config?.autoRepair === true}
+                disabled={!config || savingRepair}
+                aria-describedby="set-ai-repair-hint"
+                onChange={(e) => void saveAutoRepair(e.target.checked)}
+              />{' '}
+              {t('shell.settings.autoRepair')}
+            </label>
+            <p id="set-ai-repair-hint" className="ui-small ui-muted">{t('shell.settings.autoRepairHint')}</p>
+            {repairError && <p className="ui-small" role="alert">{t('shell.settings.autoRepairError')}</p>}
+          </div>
           {connected && provider === 'openrouter' && (
             <Disclosure label={t('shell.settings.model')}>
                 <form className="ui-stack" onSubmit={(e) => { e.preventDefault(); void saveModel(); }}>
                   <Field
                     label={t('shell.settings.modelName')}
-                    hint={t('shell.settings.modelHint', { model: DEFAULT_OPENROUTER_MODEL })}
+                    hint={t('shell.settings.modelHint', { model: WORKFLOW_MODEL, voice: DEFAULT_OPENROUTER_MODEL })}
                     error={modelMsg && !modelMsg.ok ? modelMsg.text : null}
                   >
                     {({ inputId, describedBy }) => (
@@ -110,7 +141,7 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
                         className="ui-input ui-mono"
                         type="text"
                         value={model}
-                        placeholder={DEFAULT_OPENROUTER_MODEL}
+                        placeholder={WORKFLOW_MODEL}
                         spellCheck={false}
                         onChange={(e) => { setModel(e.target.value); setModelMsg(null); }}
                       />
@@ -148,7 +179,7 @@ export function SimpleSettings({ theme, onClose, onToggleTheme, onSwitchToClassi
         </section>
 
         <section className="aiset__section">
-          <Disclosure label={t('shell.settings.advanced')}>
+          <Disclosure defaultOpen={showDocker} label={t('shell.settings.advanced')}>
             <div className="ui-stack">
               <div className="ui-stack">
                 <div className="ui-row" style={{ justifyContent: 'space-between' }}>

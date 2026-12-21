@@ -30,6 +30,20 @@ describe('applyFixedJob', () => {
     expect(job.steps).toHaveLength(1);
   });
 
+  it('keeps file verification when a proposed fix tries to return only a report', () => {
+    const base = stored();
+    const contract = { outputDir: '/output', outputPattern: '*.png', outputChecks: { minBytes: 10 } };
+    Object.assign(base.workflows[0].execute, contract);
+    const result = applyFixedJob(base, 'convert', {
+      executable: 'tool', args: ['{input}'], outputDir: '', result: 'stdout',
+    }, validator);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.schema.workflows[0].execute).toMatchObject(contract);
+      expect(result.schema.workflows[0].execute.result).toBeUndefined();
+    }
+  });
+
   it('never lets a fix switch on internet access', () => {
     const result = applyFixedJob(stored(), 'convert', { executable: 'tool', args: ['{input}'], outputDir: '/output', network: true }, validator);
     expect(result.ok).toBe(true);

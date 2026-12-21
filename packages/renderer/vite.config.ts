@@ -9,6 +9,15 @@ export default defineConfig({
       '@gui-bridge/shared': path.resolve(__dirname, '../shared/src/index.ts'),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('/src/i18n/messages/')) return 'translations';
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     strictPort: true,

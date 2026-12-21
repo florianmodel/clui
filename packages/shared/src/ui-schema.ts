@@ -73,6 +73,8 @@ export interface ExecutionConfig {
   command?: string;             // Legacy flat command template (migrated at runtime)
   outputDir: string;            // Container path (usually /output)
   outputPattern?: string;       // Glob for expected output files
+  result?: 'files' | 'stdout';
+  outputChecks?: { minBytes?: number; magicHex?: string; perInput?: string };
   successMessage?: string;
   estimatedDuration?: string;   // e.g. "~30 seconds per minute of video"
   /**

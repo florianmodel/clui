@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'child_process';
 import type { ResolvedExecution } from '@gui-bridge/shared';
 import { SYSTEM_READ_ROOTS, buildSandboxProfile, escapeSandboxString, sandboxAvailable, toolReadRoots } from '../sandbox-profile.js';
@@ -57,8 +58,7 @@ describe.skipIf(process.platform !== 'darwin' || !sandboxAvailable())('sandboxed
   };
 
   it('blocks writes outside allowed folders', async () => {
-    const probe = path.join(os.homedir(), 'clui-sandbox-probe');
-    fs.rmSync(probe, { force: true });
+    const probe = path.join(os.homedir(), `clui-sandbox-probe-${randomUUID()}`);
     const { r } = await run(`echo x > '${probe}'`);
     expect(r.sandboxed).toBe(true);
     expect(r.exitCode).not.toBe(0);
@@ -66,8 +66,7 @@ describe.skipIf(process.platform !== 'darwin' || !sandboxAvailable())('sandboxed
   });
 
   it('blocks writes to the shared temp folder', async () => {
-    const probe = path.join(os.tmpdir(), `clui-sandbox-probe-${process.pid}`);
-    fs.rmSync(probe, { force: true });
+    const probe = path.join(os.tmpdir(), `clui-sandbox-probe-${randomUUID()}`);
     const { r } = await run(`echo x > '${probe}'`);
     expect(r.exitCode).not.toBe(0);
     expect(fs.existsSync(probe)).toBe(false);

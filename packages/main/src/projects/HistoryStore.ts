@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { RunRecord } from '@gui-bridge/shared';
@@ -82,13 +83,30 @@ export class HistoryStore {
     }
   }
 
+  private write(projectId: string, records: RunRecord[]): void {
+    const target = this.historyPath(projectId);
+    const dir = path.dirname(target);
+    fs.mkdirSync(dir, { recursive: true });
+    const temp = path.join(dir, '.' + randomUUID() + '.tmp');
+    try {
+      fs.writeFileSync(temp, JSON.stringify(records, null, 2), { flag: 'wx', mode: 0o600 });
+      fs.renameSync(temp, target);
+    } finally { fs.rmSync(temp, { force: true }); }
+  }
+
   append(projectId: string, record: RunRecord): void {
     const records = this.readAll(projectId);
     records.unshift(sanitizeRecord(record)); // newest first
     const trimmed = records.slice(0, MAX_RECORDS);
-    const p = this.historyPath(projectId);
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, JSON.stringify(trimmed, null, 2), 'utf8');
+    this.write(projectId, trimmed);
+  }
+
+  markSaved(projectId: string, runId: string, outputFiles: string[]): void {
+    const records = this.readAll(projectId);
+    const record = records.find(r => r.id === runId);
+    if (!record) return;
+    Object.assign(record, { success: true, exitCode: 0, outputFiles });
+    this.write(projectId, records);
   }
 
   list(projectId: string): RunRecord[] {

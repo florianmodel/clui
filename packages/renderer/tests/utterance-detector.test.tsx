@@ -65,6 +65,15 @@ describe('UtteranceDetector', () => {
     expect(run(detector, clock, 0.002, 1800)).toEqual(['utterance-end']);
   });
 
+  it('keeps the detected onset when a short interruption ends immediately', () => {
+    const clock = { now: 0 };
+    const interruption = new UtteranceDetector({ threshold: 0.04, onsetMs: 150 });
+    const listening = new UtteranceDetector({ onsetMs: 50, minSpeechMs: 75 });
+    expect(run(interruption, clock, 0.1, 200)).toEqual(['speech-start']);
+    listening.beginSpeech(clock.now - 50, interruption.startedAt!);
+    expect(run(listening, clock, 0.002, 1800)).toEqual(['utterance-end']);
+  });
+
   it('needs louder, longer speech when configured for interruptions', () => {
     const detector = new UtteranceDetector({ threshold: 0.06, noiseMultiplier: 4, onsetMs: 300 });
     const clock = { now: 0 };

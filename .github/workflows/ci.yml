@@ -16,7 +16,7 @@ jobs:
   test:
     # macOS: CLUI is Mac first, and the sandbox tests only run on macOS.
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -24,7 +24,25 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run lint
       # Type-checks every package (tsc) and bundles main and renderer.
       - run: npm run build
       - run: npm test -w packages/main
       - run: npm test -w packages/renderer
+      - run: npm run test:benchmark
+      # Assemble an unsigned app bundle and verify its identity and contents.
+      - run: npm run package:mac:dir
+      - run: npm run package:validate
+      - name: Install local media and OCR tools for packaged tests
+        run: brew install ffmpeg imagemagick tesseract qpdf
+      - name: Require every packaged catalog request to pass
+        run: |
+          folder=mac
+          if [[ "$(uname -m)" == arm64 ]]; then folder=mac-arm64; fi
+          bash scripts/benchmark-macos.sh "dist-electron/$folder/CLUI.app" "$RUNNER_TEMP/benchmark.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-benchmark
+          path: ${{ runner.temp }}/benchmark.json
+          if-no-files-found: warn

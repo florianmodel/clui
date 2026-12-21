@@ -24,6 +24,7 @@ if (apps.length === 0) {
   throw new Error(`No .app bundle found in ${outputDir}; run npm run package:mac:dir first`);
 }
 
+const packagedArchitectures = new Set();
 for (const app of apps) {
   const executable = join(app, 'Contents', 'MacOS', 'CLUI');
   const asar = join(app, 'Contents', 'Resources', 'app.asar');
@@ -32,6 +33,8 @@ for (const app of apps) {
     if (!existsSync(required)) throw new Error(`Missing packaged file: ${required}`);
   }
   if (!statSync(executable).isFile()) throw new Error(`Packaged executable is not a file: ${executable}`);
+  const architectures = execFileSync('lipo', ['-archs', executable], { encoding: 'utf8' }).trim().split(/\s+/);
+  for (const architecture of architectures) packagedArchitectures.add(architecture);
   const info = JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', plist], { encoding: 'utf8' }));
   if (info.CFBundleIdentifier !== project.build.appId || info.CFBundleShortVersionString !== project.version) {
     throw new Error(`Incorrect packaged app identity or version: ${app}`);
@@ -51,7 +54,11 @@ for (const app of apps) {
   if (!requiredCode.some((name) => name.endsWith('.css')) || !requiredCode.some((name) => name.includes('/assets/') && name.endsWith('.js'))) {
     throw new Error(`Renderer asset references are missing: ${app}`);
   }
-  for (const file of requiredCode) {
+  // Lazy screens are referenced by JS, so checking index.html alone misses them.
+  for (const asset of readdirSync(join(projectDir, 'packages/renderer/dist/assets'))) {
+    requiredCode.push(`packages/renderer/dist/assets/${asset}`);
+  }
+  for (const file of new Set(requiredCode)) {
     if (!files.has(file)) throw new Error(`Missing ASAR entry: ${file}`);
     if (hash(extractFile(asar, file)) !== hash(readFileSync(join(projectDir, file)))) {
       throw new Error(`Packaged code is stale: ${file}; rebuild the package`);
@@ -63,6 +70,12 @@ for (const app of apps) {
     if (!existsSync(resource) || hash(readFileSync(resource)) !== hash(readFileSync(join(projectDir, scriptDir, script)))) {
       throw new Error(`Analyzer resource is missing or stale: ${script}`);
     }
+  }
+}
+
+for (const architecture of ['arm64', 'x86_64']) {
+  if (!packagedArchitectures.has(architecture)) {
+    throw new Error(`No packaged app contains the ${architecture} architecture`);
   }
 }
 

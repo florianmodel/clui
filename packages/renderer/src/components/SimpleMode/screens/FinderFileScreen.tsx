@@ -52,7 +52,7 @@ export function FinderFileScreen({ filePath, onBack, onOpenProject, onInstall }:
       }
     })();
     return () => { alive = false; };
-  }, [filePath]);
+  }, [filePath, t]);
 
   const primary = useMemo(
     () => context?.actions.find((a) => a.id === context.primaryActionId) ?? context?.actions[0] ?? null,

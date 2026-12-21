@@ -144,32 +144,22 @@ export function findCuratedToolMatches(query: string | string[], limit = 3): Cur
 
   const scored = CURATED_TOOLS.map((tool) => {
     let score = 0;
-    const haystack = [
-      tool.repo.toLowerCase(),
-      tool.owner.toLowerCase(),
-      tool.description.toLowerCase(),
-      tool.why.toLowerCase(),
-    ].join(' ');
-
-    for (const token of tokens) {
-      if (tool.keywords.includes(token)) {
-        score += 4;
-      } else if (tool.keywords.some((keyword) => keyword.startsWith(token) || token.startsWith(keyword))) {
-        score += 2;
-      }
-
-      if (tool.repo.toLowerCase().includes(token)) {
-        score += 3;
-      } else if (haystack.includes(token)) {
-        score += 1;
-      }
+    // Match whole words. Short fragments in a sentence must not vote for
+    // unrelated tools just because they occur inside English descriptions.
+    const words = new Set(tokenize([tool.description, tool.why]));
+    for (const token of new Set(tokens)) {
+      if (token === tool.repo.toLowerCase()) score += 7;
+      else if (tool.keywords.includes(token)) score += 4;
+      else if (token.length > 3 && token.endsWith('s') && tool.keywords.includes(token.slice(0, -1))) score += 3;
+      else if (token.length > 3 && tool.keywords.some(keyword => keyword.length >= 4 && token.startsWith(keyword))) score += 2;
+      else if (token.length >= 5 && words.has(token)) score += 1;
     }
 
     return { tool, score };
   });
 
   return scored
-    .filter((entry) => entry.score > 0)
+    .filter((entry) => entry.score >= 2)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
     .map((entry) => entry.tool);

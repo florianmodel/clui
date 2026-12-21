@@ -60,7 +60,7 @@ export function FinderHomeScreen({ onOpenFolder, onOpenFile, onBack }: Props) {
       }
     })();
     return () => { alive = false; };
-  }, []);
+  }, [t]);
 
   const items = useMemo(() => toItems(folders, files), [folders, files]);
 

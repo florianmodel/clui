@@ -1,5 +1,5 @@
 import type { ProjectMeta, UISchema } from '@gui-bridge/shared';
-import { friendlyProjectName } from '@gui-bridge/shared';
+import { conversionPair, friendlyProjectName, sampleFailure, type Workflow } from '@gui-bridge/shared';
 import type { Creation } from '@gui-bridge/shared';
 import { iconForText } from '../ui/Icon.js';
 import type { IconName } from '../ui/Icon.js';
@@ -26,18 +26,16 @@ export function friendlyName(repo: string): string {
   return friendlyProjectName(repo);
 }
 
-/** Turn "convert-video" / "Convert Video" into "Convert video". */
+/** Preserve proper names and capitalization in the language supplied by the tool. */
 export function jobTitle(name: string): string {
-  const clean = name.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!clean) return clean;
-  const words = clean.split(' ');
-  return words
-    .map((w, i) => {
-      if (i === 0) return w.charAt(0).toUpperCase() + w.slice(1);
-      // Keep acronyms and brand-style words (PDF, MP3, YouTube) as written.
-      return /[A-Z].*[A-Z]|\d/.test(w) ? w : w.toLowerCase();
-    })
-    .join(' ');
+  const clean = name.replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return clean.charAt(0).toLocaleUpperCase(getLanguage()) + clean.slice(1);
+}
+
+export function taskTitle(workflow: Workflow): string {
+  const pair = conversionPair(workflow);
+  return pair ? t('jobs.task.convert', { from: pair.input.toUpperCase(), to: pair.output.toUpperCase() })
+    : jobTitle(workflow.name);
 }
 
 /** Older installs don't record how they run; a Docker image means Docker. */
@@ -73,7 +71,7 @@ export function thingsFromProjects(
     }
     if (p.status !== 'ready') continue;
     if (needsDocker(p) && !dockerRunning) {
-      things.push({ key: `attn:${p.projectId}`, kind: 'attention', title: name, subtitle: t('shell.thing.setUpAgain'), icon: 'alert', projectId: p.projectId });
+      things.push({ key: `attn:${p.projectId}`, kind: 'attention', title: name, subtitle: t('shell.thing.needsDocker'), icon: 'alert', projectId: p.projectId });
       continue;
     }
     const schema = schemas.get(p.projectId);
@@ -83,10 +81,10 @@ export function thingsFromProjects(
       continue;
     }
     for (const wf of workflows) {
-      const title = jobTitle(wf.name);
+      const title = taskTitle(wf);
       things.push({
         key: `job:${p.projectId}:${wf.id}`,
-        kind: 'job',
+        kind: sampleFailure(p.verification, wf.id) ? 'attention' : 'job',
         title,
         icon: iconFor(wf.name, `${wf.description} ${p.repo}`),
         projectId: p.projectId,

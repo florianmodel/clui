@@ -14,6 +14,8 @@ interface Props {
   onNew: () => void;
   onOpenThing: (thing: Thing) => void;
   onRemoveThing: (thing: Thing) => void;
+  rollbackProjects: Set<string>;
+  onRestoreThing: (thing: Thing) => void;
   onShowThingFile: (thing: Thing) => void;
   onOpenSettings: () => void;
 }
@@ -22,7 +24,7 @@ interface Props {
  * Two things only: start something new, or go back to something you have.
  * Labels are always visible; the bar collapses to icons on narrow windows.
  */
-export function Sidebar({ things, activeKey, isHomeActive, runningKey, runningTitle, onNew, onOpenThing, onRemoveThing, onShowThingFile, onOpenSettings }: Props) {
+export function Sidebar({ things, activeKey, isHomeActive, runningKey, runningTitle, onNew, onOpenThing, onRemoveThing, rollbackProjects, onRestoreThing, onShowThingFile, onOpenSettings }: Props) {
   // Open row menu and where to place it. The menu is fixed-positioned so the
   // scrolling list can't clip it.
   const tr = useT();
@@ -31,7 +33,7 @@ export function Sidebar({ things, activeKey, isHomeActive, runningKey, runningTi
 
   function openMenu(key: string, x: number, y: number, fromButton: boolean) {
     const width = 196;
-    const height = 92;
+    const height = 132;
     setMenu({
       key,
       x: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
@@ -98,6 +100,7 @@ export function Sidebar({ things, activeKey, isHomeActive, runningKey, runningTi
                 y={menu.y}
                 onClose={closeMenu}
                 onRemove={() => { closeMenu(false); onRemoveThing(t); }}
+                onRestore={t.projectId && rollbackProjects.has(t.projectId) ? () => { closeMenu(false); onRestoreThing(t); } : undefined}
                 onShowFile={() => { closeMenu(false); onShowThingFile(t); }}
               />
             )}
@@ -121,10 +124,11 @@ interface MenuProps {
   y: number;
   onClose: (returnFocus: boolean) => void;
   onRemove: () => void;
+  onRestore?: () => void;
   onShowFile: () => void;
 }
 
-function ThingMenu({ thing, x, y, onClose, onRemove, onShowFile }: MenuProps) {
+function ThingMenu({ thing, x, y, onClose, onRemove, onRestore, onShowFile }: MenuProps) {
   const tr = useT();
   const ref = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
@@ -155,6 +159,11 @@ function ThingMenu({ thing, x, y, onClose, onRemove, onShowFile }: MenuProps) {
 
   return (
     <div ref={ref} className="sb__menu" role="menu" aria-label={tr('shell.sidebar.actions', { name: thing.title })} style={{ left: x, top: y }}>
+      {onRestore && (
+        <button type="button" role="menuitem" tabIndex={-1} className="sb__menuitem" onClick={onRestore}>
+          {tr('shell.restore.action')}
+        </button>
+      )}
       {thing.kind === 'page' && (
         <button type="button" role="menuitem" tabIndex={-1} className="sb__menuitem" onClick={onShowFile}>
           <Icon name="folder" size={16} /> {tr('shell.showInFinder')}

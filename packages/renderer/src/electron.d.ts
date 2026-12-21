@@ -114,6 +114,8 @@ declare global {
       exec: {
         run: (req: ExecRunRequest) => Promise<ExecRunResponse>;
         schemaRun: (req: ExecSchemaRunRequest) => Promise<ExecRunResponse>;
+        discardSave: (runId: string) => Promise<void>;
+        retrySave: (req: import('@gui-bridge/shared').RetrySaveRequest) => Promise<ExecCompleteEvent>;
         preview: (req: ExecSchemaRunRequest) => Promise<ExecPreviewResponse>;
         cancel: () => Promise<void>;
         autofix: (req: ExecAutofixRequest) => Promise<ExecAutofixResponse>;
@@ -167,6 +169,7 @@ declare global {
         install: (req: ProjectInstallRequest) => Promise<ProjectInstallResponse>;
         cancelInstall: (req: ProjectInstallCancelRequest) => Promise<ProjectInstallCancelResponse>;
         list: () => Promise<ProjectListResponse>;
+        rollback: (req: ProjectGetRequest) => Promise<ProjectInstallResponse>;
         get: (req: ProjectGetRequest) => Promise<ProjectGetResponse>;
         remove: (req: ProjectRemoveRequest) => Promise<{ ok: boolean; error?: string }>;
         openFolder: (projectId: string) => Promise<void>;

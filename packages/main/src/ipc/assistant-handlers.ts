@@ -1,15 +1,20 @@
 import { dialog, ipcMain, shell, type BrowserWindow } from 'electron';
-import { IPCChannel, type AssistantBuildResponse, type AssistantDoResponse, type AssistantPlanResponse, type AssistantTurnResponse, type Creation, type CreationViewBounds } from '@gui-bridge/shared';
+import { IPCChannel, type AssistantBuildResponse, type AssistantDoResponse, type AssistantPlanAction, type AssistantPlanResponse, type AssistantTurnResponse, type Creation, type CreationViewBounds } from '@gui-bridge/shared';
 import { CreationStore, prepareCreationPage } from '../creations/CreationStore.js';
 import { creationTitle } from '../creations/CreationTitle.js';
 import { renderAnswerPage } from '../creations/AnswerPage.js';
 import { CreationView } from '../creations/CreationView.js';
 import { getCreationsDir } from '../paths.js';
-import { VoiceAssistant, parseTurnRequest, readTaskFiles, taskFileExtensions, MAX_TASK_FILES } from '../assistant/index.js';
+import { VoiceAssistant, isAssistantId, parseTurnRequest, readTaskFiles, taskFileExtensions, MAX_TASK_FILES } from '../assistant/index.js';
 import { resolveOpenRouterModel } from '../analyzer/OpenAIClient.js';
 import { configManager } from '../config/ConfigManager.js';
 import { appLanguage } from '../language.js';
 import { assertMainFrameSender } from './security.js';
+
+function parsePlanAction(request: unknown): AssistantPlanAction | undefined {
+  const { sessionId, planId } = (request as Partial<AssistantPlanAction> | null) ?? {};
+  if (isAssistantId(sessionId) && isAssistantId(planId)) return { sessionId, planId };
+}
 
 /**
  * Voice assistant IPC. The OpenRouter key and the conversation history never
@@ -19,13 +24,19 @@ import { assertMainFrameSender } from './security.js';
 export function registerAssistantHandlers(getWindow: () => BrowserWindow | null): void {
   let assistant: VoiceAssistant | null = null;
   let assistantKey = '';
+  let operation: { action: AssistantPlanAction; controller: AbortController } | undefined;
 
   /** Rebuilt when the key or model changes in Settings. */
   const current = (): VoiceAssistant | null => {
     const config = configManager.getConfig();
-    if (!config.openrouterApiKey) return null;
+    if (!config.openrouterApiKey) {
+      operation?.controller.abort();
+      assistant = null;
+      return null;
+    }
     const identity = `${config.openrouterApiKey}\n${resolveOpenRouterModel(config.openrouterModel)}`;
     if (!assistant || identity !== assistantKey) {
+      operation?.controller.abort();
       assistant = new VoiceAssistant({
         apiKey: config.openrouterApiKey,
         chatModel: resolveOpenRouterModel(config.openrouterModel),
@@ -44,7 +55,14 @@ export function registerAssistantHandlers(getWindow: () => BrowserWindow | null)
       if (!active) {
         return { ok: false, needsKey: true, error: 'Voice needs an OpenRouter key. Add one in Settings.' };
       }
-      return await active.turn(input);
+      if (!input.sessionId) operation?.controller.abort();
+      else if (operation?.action.sessionId === input.sessionId && !operation.controller.signal.aborted) {
+        return { ok: false, error: 'I am still working on the last thing you asked for.' };
+      }
+      const reply = await active.turn(input);
+      assertMainFrameSender(event, getWindow());
+      if (active !== assistant) return { ok: false, error: 'That conversation has ended. Start a new one.' };
+      return reply;
     } catch (error: unknown) {
       return { ok: false, error: error instanceof Error ? error.message : 'Something went wrong. Please try again.' };
     }
@@ -52,38 +70,43 @@ export function registerAssistantHandlers(getWindow: () => BrowserWindow | null)
 
   ipcMain.handle(IPCChannel.ASSISTANT_PLAN, async (event, request: unknown): Promise<AssistantPlanResponse> => {
     assertMainFrameSender(event, getWindow());
-    const sessionId = (request as { sessionId?: unknown } | null)?.sessionId;
-    if (typeof sessionId !== 'string' || !/^[0-9a-f-]{36}$/.test(sessionId) || !assistant) return {};
+    const req = request as { sessionId?: unknown; turn?: unknown } | null;
+    if (!isAssistantId(req?.sessionId) || typeof req.turn !== 'number' || !Number.isSafeInteger(req.turn) || req.turn < 1 || !assistant) return {};
     try {
-      return await assistant.plan(sessionId);
+      const active = assistant;
+      const result = await active.plan(req.sessionId, req.turn);
+      assertMainFrameSender(event, getWindow());
+      return active === assistant ? result : {};
     } catch {
       return {};
     }
   });
 
   const creations = new CreationStore(getCreationsDir());
-  let building = false;
 
   // Makes the page for a "build" plan the person was shown and pressed "Go ahead" on.
   ipcMain.handle(IPCChannel.ASSISTANT_BUILD, async (event, request: unknown): Promise<AssistantBuildResponse> => {
     assertMainFrameSender(event, getWindow());
-    const sessionId = (request as { sessionId?: unknown } | null)?.sessionId;
-    if (typeof sessionId !== 'string' || !/^[0-9a-f-]{36}$/.test(sessionId) || !assistant) {
-      return { ok: false, error: 'That conversation has ended. Start a new one.' };
-    }
-    if (building) return { ok: false, error: 'I am still making the last thing you asked for.' };
-    building = true;
+    const action = parsePlanAction(request);
+    const active = current();
+    if (!action || !active) return { ok: false, error: 'That conversation or plan has ended. Start a new one.' };
+    if (operation && !operation.controller.signal.aborted) return { ok: false, error: 'I am still making the last thing you asked for.' };
+    const job = { action, controller: new AbortController() };
+    operation = job;
     try {
-      const made = await assistant.build(sessionId);
+      const made = await active.build(action, job.controller.signal);
       // The window may have gone or navigated while the page was being written.
       assertMainFrameSender(event, getWindow());
+      job.controller.signal.throwIfAborted();
+      active.requirePlan(action, 'build');
       const page = prepareCreationPage(made.raw);
       const creation = creations.save({ title: creationTitle(page, made.title), page });
       return { ok: true, creation };
     } catch (error: unknown) {
+      if (job.controller.signal.aborted) return { ok: false, canceled: true };
       return { ok: false, error: error instanceof Error ? error.message : 'Something went wrong. Please try again.' };
     } finally {
-      building = false;
+      if (operation === job) operation = undefined;
     }
   });
 
@@ -92,15 +115,19 @@ export function registerAssistantHandlers(getWindow: () => BrowserWindow | null)
   // a page CLUI writes itself (escaped text, same lock-down as made pages).
   ipcMain.handle(IPCChannel.ASSISTANT_DO, async (event, request: unknown): Promise<AssistantDoResponse> => {
     assertMainFrameSender(event, getWindow());
-    const sessionId = (request as { sessionId?: unknown } | null)?.sessionId;
-    if (typeof sessionId !== 'string' || !/^[0-9a-f-]{36}$/.test(sessionId) || !assistant) {
-      return { ok: false, error: 'That conversation has ended. Start a new one.' };
-    }
-    if (building) return { ok: false, error: 'I am still working on the last thing you asked for.' };
-    building = true;
+    const action = parsePlanAction(request);
+    const active = current();
+    if (!action || !active) return { ok: false, error: 'That conversation or plan has ended. Start a new one.' };
+    if (operation && !operation.controller.signal.aborted) return { ok: false, error: 'I am still working on the last thing you asked for.' };
+    const job = { action, controller: new AbortController() };
+    operation = job;
+    const check = () => {
+      assertMainFrameSender(event, getWindow());
+      job.controller.signal.throwIfAborted();
+      return active.requirePlan(action, 'assistant').offer;
+    };
     try {
-      const active = assistant;
-      const plan = await active.taskPlan(sessionId);
+      const plan = check();
       let paths: string[] = [];
       if (plan.needsFiles) {
         const win = getWindow();
@@ -112,21 +139,31 @@ export function registerAssistantHandlers(getWindow: () => BrowserWindow | null)
           properties: ['openFile', 'multiSelections'],
           filters: [{ name: 'Documents, PDFs and pictures', extensions: taskFileExtensions() }],
         });
+        check();
         if (picked.canceled || picked.filePaths.length === 0) return { ok: false, canceled: true };
         if (picked.filePaths.length > MAX_TASK_FILES) return { ok: false, error: `Please choose at most ${MAX_TASK_FILES} files.` };
         paths = picked.filePaths;
       }
       const files = await readTaskFiles(paths);
-      const done = await active.carryOut(sessionId, files);
-      // The window may have gone or navigated while the answer was written.
-      assertMainFrameSender(event, getWindow());
+      check();
+      const done = await active.carryOut(action, files, job.controller.signal);
+      check();
       const page = prepareCreationPage(renderAnswerPage(done.title, done.answer, files.map((file) => file.name)));
       const creation = creations.save({ title: done.title, page });
       return { ok: true, creation, answer: done.answer };
     } catch (error: unknown) {
+      if (job.controller.signal.aborted) return { ok: false, canceled: true };
       return { ok: false, error: error instanceof Error ? error.message : 'Something went wrong. Please try again.' };
     } finally {
-      building = false;
+      if (operation === job) operation = undefined;
+    }
+  });
+
+  ipcMain.handle(IPCChannel.ASSISTANT_CANCEL, (event, request: unknown): void => {
+    assertMainFrameSender(event, getWindow());
+    const action = parsePlanAction(request);
+    if (operation && action?.sessionId === operation.action.sessionId && action.planId === operation.action.planId) {
+      operation.controller.abort();
     }
   });
 
@@ -196,6 +233,9 @@ export function registerAssistantHandlers(getWindow: () => BrowserWindow | null)
   ipcMain.handle(IPCChannel.ASSISTANT_END, (event, request: unknown): void => {
     assertMainFrameSender(event, getWindow());
     const sessionId = (request as { sessionId?: unknown } | null)?.sessionId;
-    if (typeof sessionId === 'string') assistant?.end(sessionId);
+    if (isAssistantId(sessionId)) {
+      if (operation?.action.sessionId === sessionId) operation.controller.abort();
+      assistant?.end(sessionId);
+    }
   });
 }

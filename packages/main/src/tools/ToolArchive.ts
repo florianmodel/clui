@@ -165,7 +165,8 @@ const MAX_RELATIVE_PATH = 1024;
  * are checked again against the destination folder when written.
  */
 export function assertSafeRelativePath(relative: string): string {
-  if (!relative || relative.length > MAX_RELATIVE_PATH || relative.startsWith('/') || /[\\\x00-\x1f]/.test(relative)) {
+  if (!relative || relative.length > MAX_RELATIVE_PATH || relative.startsWith('/') ||
+      Array.from(relative).some((character) => character === '\\' || character.codePointAt(0)! <= 0x1f)) {
     throw new Error('Archive contains an unsafe file path');
   }
   for (const segment of relative.split('/')) {

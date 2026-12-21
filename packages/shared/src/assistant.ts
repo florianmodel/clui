@@ -16,6 +16,8 @@ export type AssistantRoute =
   | 'unsupported';
 
 export interface AssistantPlan {
+  /** Short localized heading, separate from the search terms. */
+  title?: string;
   /** One plain-language sentence describing what will happen. */
   summary: string;
   route: AssistantRoute;
@@ -27,9 +29,21 @@ export interface AssistantPlan {
   needsFiles: boolean;
 }
 
+/** A proposed plan and its main-owned, immutable revision. */
+export interface AssistantPlanOffer extends AssistantPlan {
+  readonly id: string;
+}
+
+export interface AssistantPlanAction {
+  sessionId: string;
+  planId: string;
+}
+
 export interface AssistantTurnRequest {
-  /** Omit to start a new conversation (returns the greeting). */
+  /** Omit to start a new conversation (starts listening silently). */
   sessionId?: string;
+  /** The plan visible when this turn began, if any. */
+  shownPlanId?: string;
   /** Recorded utterance. */
   audio?: Uint8Array;
   /** MIME type of `audio`, e.g. "audio/webm". */
@@ -38,18 +52,15 @@ export interface AssistantTurnRequest {
   text?: string;
 }
 
-export interface AssistantTurnResponse {
+export interface AssistantTurnResponse extends AssistantPlanResponse {
   ok: boolean;
   sessionId?: string;
-  /** What the user was understood to say. Empty when nothing was heard. */
-  heard?: string;
   /** The assistant's reply, as text. */
   say?: string;
   /** The reply as audio (WAV or MP3). Absent when speech could not be produced. */
   speech?: Uint8Array;
-  plan?: AssistantPlan;
-  /** The person agreed, out loud or in text, to a plan they were already shown. */
-  confirmed?: boolean;
+  /** The spoken transcript and plan for this turn are still being prepared. */
+  analysisTurn?: number;
   error?: string;
   /** No OpenRouter key is configured. */
   needsKey?: boolean;
@@ -57,7 +68,10 @@ export interface AssistantTurnResponse {
 
 /** The plan read from the conversation so far, once it has been worked out. */
 export interface AssistantPlanResponse {
-  plan?: AssistantPlan;
+  /** What the user was understood to say. Empty when nothing was heard. */
+  heard?: string;
+  plan?: AssistantPlanOffer;
+  /** The person agreed, out loud or in text, to this plan revision. */
   confirmed?: boolean;
 }
 
@@ -72,19 +86,16 @@ export interface Creation {
 export interface AssistantBuildResponse {
   ok: boolean;
   creation?: Creation;
+  canceled?: boolean;
   error?: string;
 }
 
 /** Result of carrying out an agreed "assistant" plan. */
-export interface AssistantDoResponse {
-  ok: boolean;
-  /** The answer, kept as a page under "Made for you". */
-  creation?: Creation;
+export interface AssistantDoResponse extends AssistantBuildResponse {
   /** The answer as plain text, to show on screen. */
   answer?: string;
-  /** The person closed the file dialog without choosing. */
+  /** The person stopped the task or closed the file dialog without choosing. */
   canceled?: boolean;
-  error?: string;
 }
 
 export interface CreationsAPI {
@@ -104,14 +115,15 @@ export interface CreationViewBounds { x: number; y: number; width: number; heigh
 
 export interface AssistantAPI {
   turn: (req: AssistantTurnRequest) => Promise<AssistantTurnResponse>;
-  /** Resolves when the latest turn has been analysed for a plan. */
-  plan: (req: { sessionId: string }) => Promise<AssistantPlanResponse>;
+  /** Resolves with the analysis for this spoken turn if it is still current. */
+  plan: (req: { sessionId: string; turn: number }) => Promise<AssistantPlanResponse>;
   /** Make the thing described by a "build" plan the person was shown. */
-  build: (req: { sessionId: string }) => Promise<AssistantBuildResponse>;
+  build: (req: AssistantPlanAction) => Promise<AssistantBuildResponse>;
   /**
    * Carry out an agreed "assistant" plan (read, check, explain, write). When
    * the plan needs files, CLUI asks for them in its own open dialog.
    */
-  do: (req: { sessionId: string }) => Promise<AssistantDoResponse>;
+  do: (req: AssistantPlanAction) => Promise<AssistantDoResponse>;
+  cancel: (req: AssistantPlanAction) => Promise<void>;
   end: (req: { sessionId: string }) => Promise<void>;
 }

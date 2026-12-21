@@ -77,7 +77,11 @@ function summarizePaths(pathLines: string[]): string | null {
  * characters (they can reorder or hide text) and cap the length.
  */
 export function displayJobName(name: string): string {
-  const clean = name.replace(/[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
+  const clean = Array.from(name).filter((character) => {
+    const codePoint = character.codePointAt(0)!;
+    return !(codePoint <= 0x1f || codePoint === 0x7f || codePoint === 0x200e || codePoint === 0x200f ||
+      (codePoint >= 0x202a && codePoint <= 0x202e) || (codePoint >= 0x2066 && codePoint <= 0x2069));
+  }).join('').replace(/\s+/g, ' ').trim();
   const chars = Array.from(clean);
   return chars.length > 60 ? `${chars.slice(0, 59).join('').trimEnd()}\u2026` : clean;
 }

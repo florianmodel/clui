@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import type { AssistantPlan, Creation } from '@gui-bridge/shared';
+import { ReportProblem } from '../../common/FeedbackSection.js';
+import { useEffect, useRef, useState } from 'react';
+import type { AssistantDoResponse, AssistantPlanOffer, Creation } from '@gui-bridge/shared';
 import { useVoiceConversation, type VoicePhase } from '../../../voice/useVoiceConversation.js';
 import { Button, Disclosure, Notice, Progress } from '../../ui/index.js';
 import { VoiceOrb } from '../components/VoiceOrb.js';
@@ -7,6 +8,8 @@ import { useT } from '../../../i18n/index.js';
 import './AssistantScreen.css';
 
 interface Props {
+  /** Open the microphone as soon as the screen mounts. */
+  autoStart?: boolean;
   /** Hand a tool-shaped request to the find-and-install flow, with the plan's goal in the person's words. */
   onFindTool: (intent: string, goal: string) => void;
   /** Show a made page inside CLUI. */
@@ -23,9 +26,9 @@ interface Props {
 type Kind = 'build' | 'task';
 
 type Making =
-  | { state: 'working'; plan: AssistantPlan; kind: Kind }
+  | { state: 'working'; plan: AssistantPlanOffer; kind: Kind }
   | { state: 'done'; creation: Creation; answer?: string }
-  | { state: 'failed'; plan: AssistantPlan; kind: Kind; error: string };
+  | { state: 'failed'; plan: AssistantPlanOffer; kind: Kind; error: string };
 
 const STATUS = {
   idle: 'assistant.status.idle',
@@ -35,54 +38,62 @@ const STATUS = {
   speaking: 'assistant.status.speaking',
 } as const satisfies Record<VoicePhase, string>;
 
-export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedKey, onCreated }: Props) {
+export function AssistantScreen({ autoStart, onFindTool, onOpenPage, onTypeInstead, onNeedKey, onCreated }: Props) {
   const t = useT();
   const voice = useVoiceConversation();
+  const { start } = voice;
   const [notice, setNotice] = useState<string | null>(null);
   const [making, setMaking] = useState<Making | null>(null);
+  const [canceling, setCanceling] = useState(false);
+  const attempt = useRef(0);
+  const running = useRef(false);
   const active = voice.phase !== 'idle';
   const working = making?.state === 'working';
 
-  async function makeIt(plan: AssistantPlan) {
-    setMaking({ state: 'working', plan, kind: 'build' });
-    const result = await voice.make();
-    if (result.ok && result.creation) {
-      setMaking({ state: 'done', creation: result.creation });
-      onCreated(result.creation);
-      onOpenPage(result.creation.id);
-    } else {
-      setMaking({ state: 'failed', plan, kind: 'build', error: result.error ?? '' });
-    }
-  }
+  useEffect(() => () => { attempt.current += 1; }, []);
+  useEffect(() => {
+    if (autoStart) void start();
+  }, [autoStart, start]);
 
-  async function doIt(plan: AssistantPlan) {
-    setMaking({ state: 'working', plan, kind: 'task' });
-    const result = await voice.doTask();
+  async function generate(plan: AssistantPlanOffer, kind: Kind) {
+    if (running.current) return;
+    running.current = true;
+    const request = ++attempt.current;
+    setMaking({ state: 'working', plan, kind });
+    const result: AssistantDoResponse = await (kind === 'build' ? voice.make(plan.id) : voice.doTask(plan.id));
+    if (request !== attempt.current) return;
+    running.current = false;
+    setCanceling(false);
     if (result.ok && result.creation) {
       setMaking({ state: 'done', creation: result.creation, answer: result.answer });
       onCreated(result.creation);
-    } else if ('canceled' in result && result.canceled) {
-      // No files chosen: back to the plan, nothing lost.
+      if (kind === 'build') onOpenPage(result.creation.id);
+    } else if (result.canceled) {
       setMaking(null);
     } else {
-      setMaking({ state: 'failed', plan, kind: 'task', error: result.error ?? '' });
+      setMaking({ state: 'failed', plan, kind, error: result.error ?? '' });
     }
   }
 
-  const retry = (failed: { plan: AssistantPlan; kind: Kind }) => void (failed.kind === 'build' ? makeIt(failed.plan) : doIt(failed.plan));
+  async function cancel() {
+    if (canceling) return;
+    setCanceling(true);
+    try { await voice.cancel(); } catch { setCanceling(false); }
+  }
 
-  function goAhead(plan: AssistantPlan) {
+  function goAhead(plan: AssistantPlanOffer) {
+    if (!voice.canApprove(plan.id)) return;
     if (plan.route === 'tool' && plan.searchQuery) {
       voice.stop();
-      onFindTool(plan.searchQuery, plan.summary);
+      onFindTool(plan.searchQuery, plan.title || '');
       return;
     }
     if (plan.route === 'build') {
-      void makeIt(plan);
+      void generate(plan, 'build');
       return;
     }
     if (plan.route === 'assistant') {
-      void doIt(plan);
+      void generate(plan, 'task');
       return;
     }
     voice.stop();
@@ -92,13 +103,13 @@ export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedK
   // Saying "yes" to the plan is the same as pressing the button, once the
   // assistant has finished saying its last sentence.
   useEffect(() => {
-    if (!voice.confirmed || !voice.plan) return;
+    if (!voice.confirmed || !voice.plan || voice.checkingPlan) return;
     const plan = voice.plan;
     let cancelled = false;
     void voice.finishSpeaking().then(() => { if (!cancelled) goAhead(plan); });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [voice.confirmed]);
+  }, [voice.confirmed, voice.plan?.id, voice.checkingPlan]);
 
   // No key: hand over to the Connect AI dialog instead of showing a dead end.
   useEffect(() => {
@@ -110,7 +121,7 @@ export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedK
   }, [voice.needsKey]);
 
   function toggle() {
-    if (working) return;
+    if (working) { void cancel(); return; }
     // While it talks, a tap cuts in; otherwise it starts or ends the conversation.
     if (voice.phase === 'speaking') { voice.interrupt(); return; }
     setNotice(null);
@@ -128,12 +139,27 @@ export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedK
         {t('assistant.typeInstead')}
       </Button>
 
-      <VoiceOrb phase={phase} level={voice.level} onClick={toggle} label={voice.phase === 'speaking' ? t('assistant.orb.interrupt') : active ? t('assistant.orb.stop') : t('assistant.orb.start')} />
+      <VoiceOrb phase={phase} level={voice.level} onClick={toggle} label={working ? t('common.cancel') : voice.phase === 'speaking' ? t('assistant.orb.interrupt') : active ? t('assistant.orb.stop') : t('assistant.orb.start')} />
       <div className="assistant__status" role="status" aria-live="polite">
         {working ? (making.kind === 'build' ? t('assistant.status.making') : t('assistant.status.working')) : t(STATUS[voice.phase])}
       </div>
 
       {voice.said && idle && <p className="assistant__said">{voice.said}</p>}
+
+      {voice.transcript.some((entry) => entry.heard) && (
+        <div className="assistant__card">
+          <Disclosure label={t('assistant.transcript')}>
+            <ol className="assistant__transcript">
+              {voice.transcript.map((entry) => (
+                <li key={entry.turn}>
+                  {entry.heard && <p><strong>{t('assistant.transcript.you')}</strong> {entry.heard}</p>}
+                  {entry.said && <p><strong>{t('assistant.transcript.assistant')}</strong> {entry.said}</p>}
+                </li>
+              ))}
+            </ol>
+          </Disclosure>
+        </div>
+      )}
 
       {working && (
         <div className="assistant__card">
@@ -142,6 +168,9 @@ export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedK
             {making.kind === 'task' && making.plan.needsFiles ? `${t('assistant.chooseFiles')} ` : ''}
             {t('assistant.takesAWhile')}
           </p>
+          <div className="assistant__actions">
+            <Button disabled={canceling} onClick={() => void cancel()}>{t('common.cancel')}</Button>
+          </div>
         </div>
       )}
 
@@ -175,9 +204,10 @@ export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedK
               ? t('assistant.buildFailed')
               : t('assistant.taskFailed')}
           </Notice>
+          <ReportProblem area="assistant" error={making.error} />
           {making.error && <Disclosure label={t('assistant.details')}><p className="ui-small ui-muted ui-mono">{making.error}</p></Disclosure>}
           <div className="assistant__actions" style={{ marginTop: 12 }}>
-            <Button variant="primary" onClick={() => retry(making)}>{t('common.tryAgain')}</Button>
+            <Button variant="primary" onClick={() => void generate(making.plan, making.kind)}>{t('common.tryAgain')}</Button>
             <Button onClick={() => { setMaking(null); void voice.start(); }}>{t('assistant.startOver')}</Button>
           </div>
         </div>
@@ -195,6 +225,7 @@ export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedK
       {voice.error && !voice.needsKey && (
         <div className="assistant__notice">
           <Notice tone="danger">{t('assistant.conversationFailed')}</Notice>
+          <ReportProblem area="voice" error={voice.error} />
           <Disclosure label={t('assistant.details')}><p className="ui-small ui-muted ui-mono">{voice.error}</p></Disclosure>
         </div>
       )}
@@ -208,7 +239,7 @@ export function AssistantScreen({ onFindTool, onOpenPage, onTypeInstead, onNeedK
             </ol>
           )}
           <div className="assistant__actions">
-            <Button variant="primary" onClick={() => goAhead(voice.plan!)}>{t('assistant.goAhead')}</Button>
+            <Button variant="primary" disabled={voice.checkingPlan} onClick={() => goAhead(voice.plan!)}>{t('assistant.goAhead')}</Button>
             <Button onClick={() => { voice.stop(); void voice.start(); }}>{t('assistant.startOver')}</Button>
           </div>
         </div>

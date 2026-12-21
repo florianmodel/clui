@@ -1,13 +1,9 @@
-import { execFile, spawn } from 'child_process';
-import { promisify } from 'util';
+import { NativeExecutor } from '../executor/NativeExecutor.js';
 import * as path from 'path';
 import type { CapabilityDump } from '@gui-bridge/shared';
 import { StackDetector } from './StackDetector.js';
-import { executableSearchPath } from '../runtime/SystemPath.js';
 import { ReadmeParser } from './ReadmeParser.js';
 import { HelpParser } from './introspectors/HelpParser.js';
-
-const execFileAsync = promisify(execFile);
 
 /**
  * Docker-free alternative to Analyzer.
@@ -19,13 +15,15 @@ const execFileAsync = promisify(execFile);
 export class NativeAnalyzer {
   constructor(private scriptsDir: string) {}
 
-  async analyze(repoDir: string, binary: string): Promise<CapabilityDump> {
+  async analyze(repoDir: string, binary: string, signal?: AbortSignal): Promise<CapabilityDump> {
+    signal?.throwIfAborted();
     const warnings: string[] = [];
 
     const stack = StackDetector.detect(repoDir);
     const readme = ReadmeParser.parse(repoDir);
 
-    const helpText = await this.getHelpText(binary, warnings);
+    const helpText = await this.getHelpText(binary, warnings, signal);
+    signal?.throwIfAborted();
 
     let args: CapabilityDump['arguments'] = [];
     let subcommands: CapabilityDump['subcommands'] = [];
@@ -36,8 +34,9 @@ export class NativeAnalyzer {
       const introspected = await this.tryPythonIntrospection(
         stack.entrypoint,
         stack.framework,
-        warnings,
+        warnings, signal,
       );
+      signal?.throwIfAborted();
       if (introspected) {
         args = introspected.arguments;
         subcommands = introspected.subcommands;
@@ -78,7 +77,7 @@ export class NativeAnalyzer {
     };
   }
 
-  private async getHelpText(binary: string, warnings: string[]): Promise<string> {
+  private async getHelpText(binary: string, warnings: string[], signal?: AbortSignal): Promise<string> {
     const candidates = [
       [binary, '--help'],
       [binary, '-h'],
@@ -86,8 +85,9 @@ export class NativeAnalyzer {
     ];
 
     for (const cmd of candidates) {
+      signal?.throwIfAborted();
       try {
-        const output = await this.captureOutput(cmd, 15_000);
+        const output = await this.captureOutput(cmd, 15_000, signal);
         const combined = (output.stdout + output.stderr).trim();
         if (
           combined.length > 50 &&
@@ -111,7 +111,7 @@ export class NativeAnalyzer {
   private async tryPythonIntrospection(
     entrypoint: string,
     framework: 'argparse' | 'click' | 'typer' | 'unknown',
-    warnings: string[],
+    warnings: string[], signal?: AbortSignal,
   ): Promise<{
     arguments: CapabilityDump['arguments'];
     subcommands: CapabilityDump['subcommands'];
@@ -130,7 +130,7 @@ export class NativeAnalyzer {
     const scriptPath = path.join(this.scriptsDir, scriptName);
 
     try {
-      const result = await this.captureOutput(['python3', scriptPath, entrypoint], 30_000);
+      const result = await this.captureOutput(['python3', scriptPath, entrypoint], 30_000, signal);
 
       if (result.exitCode !== 0 || !result.stdout.trim()) {
         warnings.push(`Native Python introspection failed (${framework}): ${result.stderr.slice(0, 200)}`);
@@ -161,34 +161,15 @@ export class NativeAnalyzer {
     }
   }
 
-  private captureOutput(
-    cmd: string[],
-    timeoutMs: number,
-  ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-    return new Promise((resolve) => {
-      // Same search path as NativeExecutor, so app-managed and Homebrew tools resolve.
-      const proc = spawn(cmd[0], cmd.slice(1), { env: { ...process.env, PATH: executableSearchPath() } });
-      const stdout: Buffer[] = [];
-      const stderr: Buffer[] = [];
-
-      proc.stdout.on('data', (d: Buffer) => stdout.push(d));
-      proc.stderr.on('data', (d: Buffer) => stderr.push(d));
-
-      const timer = setTimeout(() => proc.kill('SIGTERM'), timeoutMs);
-
-      proc.on('close', (code) => {
-        clearTimeout(timer);
-        resolve({
-          stdout: Buffer.concat(stdout).toString('utf8'),
-          stderr: Buffer.concat(stderr).toString('utf8'),
-          exitCode: code ?? -1,
-        });
-      });
-
-      proc.on('error', (err) => {
-        clearTimeout(timer);
-        resolve({ stdout: '', stderr: err.message, exitCode: -1 });
-      });
-    });
+  private async captureOutput(cmd: string[], timeoutMs: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const executor = new NativeExecutor();
+    const cancel = () => { void executor.cancel(); };
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      return await executor.capture(cmd, timeoutMs);
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
   }
 }

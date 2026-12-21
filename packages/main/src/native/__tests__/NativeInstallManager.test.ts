@@ -35,3 +35,13 @@ describe('NativeInstallManager', () => {
     expect(detectPipBinary).toHaveBeenCalled();
   });
 });
+
+it('accepts a successful check when help is written only to stderr', async () => {
+  const manager = new NativeInstallManager();
+  vi.spyOn(manager as unknown as { which: (binary: string) => Promise<string | null> }, 'which')
+    .mockResolvedValue(process.execPath);
+  await expect(manager.verify({
+    projectKey: 'example--tool', binary: 'tool', install: {}, dockerfile: '',
+    verifyArgs: ['-e', 'console.error("usage: tool")'],
+  })).resolves.toBe('installed');
+});

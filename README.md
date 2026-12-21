@@ -6,8 +6,8 @@ CLUI presents proven open-source file tools as small, task-oriented apps. Choose
 
 ### Support levels
 
-- **Verified** — curated CLUI template with passing representative fixtures and local compatibility checks.
-- **Compatible** — known installation recipe and verified generated workflows.
+- **Verified** — every available built-in job passed a local sample test, or a registry template has matching revision and fixture evidence plus local checks.
+- **Compatible** — preflight passed, with limited or unavailable sample evidence.
 - **Experimental** — arbitrary GitHub project with an AI-generated adapter and basic preflight checks.
 - **Needs attention** — installation or verification failed; execution requires an explicit warning.
 
@@ -22,7 +22,7 @@ CLUI presents proven open-source file tools as small, task-oriented apps. Choose
 3. **Use a guided mini-app** — select files, choose simple options, and get local output.
 4. **Experiment when needed** — advanced users can ask CLUI to adapt another GitHub repository.
 
-Every tool runs locally. Known tools are installed by CLUI itself where it can (pinned downloads, and Python and Node tools through its own uv and Node.js), otherwise through Homebrew/pip/npm, and only then in a Docker container. On macOS every native run is sealed (see below).
+CLUI runs tools on your machine. Known tools are installed by CLUI itself where it can (pinned downloads, and Python and Node tools through its own uv and Node.js), otherwise through Homebrew/pip/npm, and only then in a Docker container. On macOS every native run is sealed (see below). Installed local jobs that need neither a download nor network access can run offline. Jobs that fetch web content, install or update tools, and connected AI features require internet access.
 
 ---
 
@@ -36,7 +36,13 @@ CLUI runs third-party code on your machine, so it is built defense-first:
 - **Schema validation gates** — AI-generated and community-registry interfaces are structurally validated before use; step identifiers are restricted to a safe charset so they can never escape their sandbox directories.
 - **Execution consent** — a job runs when you click its button; the exact command and the files it reads and writes are one click away under Details. Workflows with powerful shell commands ask once more in a separate confirmation.
 - **Consent for repository scripts** — installing a detected web app runs its npm scripts on your machine only after you approve them in a warning dialog that lists exactly what will run.
-- **Secrets stay local and masked** — API keys are encrypted via the macOS Keychain (safeStorage) and never returned to the UI in plaintext; settings screens only ever see masked previews. Nothing is sent to any server other than Anthropic/OpenAI and GitHub's public API.
+- **Encrypted API keys** — CLUI uses the OS credential store on Windows, Linux, and Developer ID-signed macOS builds. Other macOS builds use a private local encryption key file. Settings show masked key previews.
+- **Connected features** — tool discovery and installation contact GitHub, tool download hosts, or package registries as needed. AI features send requests to your configured provider (Anthropic, OpenAI, or OpenRouter), including tool help and project documentation when generating a job screen. Voice requests and files you explicitly choose for an assistant task go to OpenRouter.
+- **Workflow planning** — OpenAI and the default OpenRouter connection use GPT-6.1 Terra for tool discovery, job generation and repair. If the model is unavailable (HTTP 404 or 503), CLUI retries once with GPT-6 Luna. An explicit OpenRouter model overrides this choice. Voice chat keeps its separate default. Local catalog matches still work without AI. Choose “Find alternatives with AI” to check other options. A search can use two billable AI requests. CLUI sends the task description to the provider, searches GitHub with short model-generated keywords and checks up to five public READMEs and project descriptions for supporting text. CLUI checks that the quotes exist. This evidence can be incomplete or misinterpreted. Only setup can test a job locally.
+- **AI repair** — manually requesting repair sends a redacted command template and a short list of recognized errors to the AI provider. Resolved commands, form values, and raw tool output stay local. Automatic repair during setup or after a failed job is off by default and can be enabled in Settings.
+- **Local reliability counts** — `reliability.json` in the app data folder contains aggregate setup, run and save outcomes. It stays on this computer and contains no filenames, commands, timestamps or identifiers.
+- **Local diagnostics** — CLUI keeps up to 500 minimized error records with timestamps, categories, and recognized failure signals or numeric exit codes. You can choose whether to include a recent excerpt in a feedback email draft.
+- **Local web apps** — CLUI supports standalone npm web apps with a recognized start script. Projects requiring multiple services need a separate setup.
 - **Loopback-only embedding** — embedded local web apps may only load from `127.0.0.1`; all external links open in your browser instead.
 - **Sandboxed renderer** — Electron renderer runs with `contextIsolation`, `sandbox`, deny-by-default permission prompts, and a typed IPC surface; filesystem-touching project ids and paths are prefix-checked against CLUI's data directory.
 
@@ -49,7 +55,7 @@ CLUI runs third-party code on your machine, so it is built defense-first:
 - **New Use Case** — describe a new task in plain language and AI adds a new workflow tab on the fly
 - **Improve UI** — give feedback and Claude regenerates the interface to match your needs
 - **AI repo recommendation** — describe what you want to do ("merge PDFs", "compress videos") and get curated GitHub suggestions
-- **Auto-fix** — if a command fails, AI diagnoses the error and suggests a corrected command
+- **AI repair** — request a suggested correction when a job fails, or enable automatic repair in Settings
 - **Dark / light mode** — clean neutral design, no distractions
 - **Output panel** — live stdout/stderr stream with progress detection and copy-to-clipboard
 
@@ -59,7 +65,7 @@ CLUI runs third-party code on your machine, so it is built defense-first:
 
 - **macOS** (Linux/Windows support planned)
 - **Docker Desktop** — optional; only needed for tools CLUI cannot install itself or through Homebrew/pip/npm
-- **Anthropic API key** — for UI generation and AI features ([get one here](https://console.anthropic.com))
+- **Optional AI connection** — connect Anthropic, OpenAI, or OpenRouter to use AI features.
 - Node.js ≥ 20 (for development only)
 
 ---
@@ -80,14 +86,16 @@ npm install
 npm run dev
 ```
 
-On first launch, open **Settings** and enter your Anthropic API key.
+To use AI features, connect a provider in **Settings**.
 
-### Install a tool
+### Set up and run a job
 
-1. Click **Add New Tool** in the sidebar
-2. Search for any CLI project (e.g. "ffmpeg", "imagemagick", "yt-dlp")
-3. Click **Install** — the app clones the repo and builds a Docker image
-4. Once installed, click **Generate UI** — AI inspects the CLI and creates a workflow interface
+1. Enter a task on the home screen. Try “convert DOCX to Markdown”, “merge two PDFs” or “compress video”.
+2. Choose **Set it up**, or **Start** for an installed tool. CLUI includes 44 [built-in jobs](packages/shared/src/job-catalog.ts) across seven tools. Exact matches can use a locally installed tool without Git, a community template or an AI key. First-time downloads still require internet.
+3. Choose the files, review the destination and run the job. CLUI checks expected files before saving. For nested results, it keeps the directory structure together in a fresh folder.
+4. If saving stops, use **Retry saving** or **Save somewhere else…** in the same window. CLUI retains the unsaved files for up to 30 minutes. Discarding them leaves previously delivered files intact. Closing or reloading the window ends recovery.
+
+A failed replacement keeps the working setup. After a successful replacement, choose **Restore previous installation** in the tool menu to switch back. This restores CLUI's project files and any retained Docker image. System packages and tools shared across projects keep their installed versions.
 
 ### Inspect a file or folder
 
@@ -163,8 +171,9 @@ npm run build -w packages/main   # Rebuild main
 # Then restart Electron
 
 # Tests
-npm test --workspace=packages/main   # 138 unit tests (vitest), incl. security regression tests
+npm test --workspace=packages/main   # includes security regression tests
 npm test --workspace=packages/renderer  # renderer regression tests
+npm run test:benchmark                 # benchmark validator tests
 ```
 
 ---

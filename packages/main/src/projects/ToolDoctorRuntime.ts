@@ -19,7 +19,7 @@ const LOADER_FAILURE = /library not loaded|dyld|image not found|symbol not found
  * non-zero exit is not treated as broken: some tools exit non-zero for
  * `--version`, and reinstalling them forever would help nobody.
  */
-export async function probeInstalledTool(binary: string, verifyArgs: string[], timeoutMs = PROBE_TIMEOUT_MS): Promise<ProbeResult> {
+export async function probeInstalledTool(binary: string, verifyArgs: string[], timeoutMs = PROBE_TIMEOUT_MS, signal?: AbortSignal): Promise<ProbeResult> {
   let executable: string;
   try {
     executable = resolveExecutable(binary);
@@ -28,7 +28,7 @@ export async function probeInstalledTool(binary: string, verifyArgs: string[], t
   }
   try {
     await execFileAsync(executable, verifyArgs, {
-      timeout: timeoutMs,
+      timeout: timeoutMs, signal,
       env: { ...process.env, PATH: executableSearchPath() },
       maxBuffer: 1024 * 1024,
     });
@@ -63,38 +63,50 @@ export interface ToolDoctorRuntimeDeps {
 export function createToolDoctor(deps: ToolDoctorRuntimeDeps): ToolDoctor<ProjectMeta> {
   return new ToolDoctor<ProjectMeta>({
     idOf: (meta) => meta.projectId,
-    async probe(meta) {
+    async probe(meta, signal) {
       if (meta.executionMode !== 'native') return { status: 'skip' };
       const entry = KnownToolRegistry.lookup(meta.projectId);
       if (!entry) return { status: 'skip' };
-      return probeInstalledTool(entry.binary, entry.verifyArgs);
+      return probeInstalledTool(entry.binary, entry.verifyArgs, PROBE_TIMEOUT_MS, signal);
     },
-    async reinstall(meta, onLog) {
+    async reinstall(meta, onLog, signal) {
       const entry = KnownToolRegistry.lookup(meta.projectId);
       if (!entry) throw new Error('CLUI has no recipe for this tool.');
       const key = meta.projectId;
 
-      const binary = findManagedTool(entry.projectKey);
-      if (binary && deps.managedTools.canInstall(binary)) {
-        try {
-          await deps.managedTools.install(binary, key, onLog, { force: true });
-          return;
-        } catch (err: unknown) {
-          onLog(`Download failed (${err instanceof Error ? err.message : String(err)}).`);
+      const cancel = () => {
+        for (const installer of [deps.managedTools, deps.pythonTools, deps.nodeTools, deps.nativeInstall]) {
+          if (installer.cancel(key)) break;
         }
+      };
+      signal?.throwIfAborted();
+      signal?.addEventListener('abort', cancel, { once: true });
+      try {
+        const binary = findManagedTool(entry.projectKey);
+        if (binary && deps.managedTools.canInstall(binary)) {
+          try {
+            await deps.managedTools.install(binary, key, onLog, { force: true });
+            return;
+          } catch (err: unknown) {
+            signal?.throwIfAborted();
+            onLog(`Download failed (${err instanceof Error ? err.message : String(err)}).`);
+          }
+        }
+        const python = findManagedPythonTool(entry.projectKey);
+        if (python && deps.pythonTools.canInstall()) {
+          await deps.pythonTools.install(python, key, onLog, { force: true });
+          return;
+        }
+        const node = findManagedNodeTool(entry.projectKey);
+        if (node && deps.nodeTools.canInstall()) {
+          await deps.nodeTools.install(node, key, onLog, { force: true });
+          return;
+        }
+        const result = await deps.nativeInstall.install(entry, (_stream, line) => onLog(line), key, undefined, { reinstall: true });
+        if (!result.ok) throw new Error(result.error ?? 'The reinstall failed.');
+      } finally {
+        signal?.removeEventListener('abort', cancel);
       }
-      const python = findManagedPythonTool(entry.projectKey);
-      if (python && deps.pythonTools.canInstall()) {
-        await deps.pythonTools.install(python, key, onLog, { force: true });
-        return;
-      }
-      const node = findManagedNodeTool(entry.projectKey);
-      if (node && deps.nodeTools.canInstall()) {
-        await deps.nodeTools.install(node, key, onLog, { force: true });
-        return;
-      }
-      const result = await deps.nativeInstall.install(entry, (_stream, line) => onLog(line), key, undefined, { reinstall: true });
-      if (!result.ok) throw new Error(result.error ?? 'The reinstall failed.');
     },
   });
 }

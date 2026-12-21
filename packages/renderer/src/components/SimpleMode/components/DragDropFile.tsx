@@ -170,13 +170,14 @@ export function DragDropFile({ multiple, directory, accept, value, onChange, lab
               <div key={p} className="ddf__file">
                 <span className="ddf__file-icon"><Icon name={directory ? 'folder' : iconForText(name)} size={18} /></span>
                 <span className="ddf__file-name" title={p}>{name}</span>
+                {!multiple && <button type="button" ref={anchorRef} className="ui-btn ui-btn--ghost ui-btn--sm" onClick={() => void openPicker()}>{changeLabel}</button>}
                 <IconButton icon="close" label={t('shell.drop.remove', { name })} onClick={() => removeFile(i)} />
               </div>
             );
           })}
-          <button type="button" ref={anchorRef} className="ui-btn ui-btn--ghost ui-btn--sm" onClick={() => void openPicker()}>
-            {multiple && <Icon name="plus" size={14} />}{changeLabel}
-          </button>
+          {multiple && <button type="button" ref={anchorRef} className="ui-btn ui-btn--ghost ui-btn--sm" onClick={() => void openPicker()}>
+            <Icon name="plus" size={14} />{changeLabel}
+          </button>}
         </div>
       ) : zone}
       {note && <div className="ddf__note" role="status">{note}</div>}

@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import type { ErrorRecord } from '@gui-bridge/shared';
 import { FeedbackSection } from '../common/FeedbackSection.js';
+import { useT } from '../../i18n/index.js';
 
 interface Props {
   onClose?: () => void;
@@ -11,7 +12,11 @@ interface Props {
 }
 
 export function Settings({ onClose, theme = 'dark', onToggleTheme, uiMode = 'simple', onToggleUiMode }: Props) {
+  const t = useT();
   const [apiKey, setApiKey] = useState('');
+  const [autoRepair, setAutoRepair] = useState<boolean | null>(null);
+  const [repairSaving, setRepairSaving] = useState(false);
+  const [repairError, setRepairError] = useState(false);
   const [maskedKey, setMaskedKey] = useState('');
   const [editingKey, setEditingKey] = useState(false);
   const [mockMode, setMockMode] = useState(false);
@@ -46,6 +51,7 @@ export function Settings({ onClose, theme = 'dark', onToggleTheme, uiMode = 'sim
   useEffect(() => {
     window.electronAPI.config.get().then((res) => {
       setMockMode(!!res.config.mockMode);
+      setAutoRepair(res.config.autoRepair === true);
       if (res.hasApiKey && res.config.anthropicApiKey) {
         const k = res.config.anthropicApiKey;
         setMaskedKey(`sk-ant-…${k.slice(-6)}`);
@@ -81,6 +87,19 @@ export function Settings({ onClose, theme = 'dark', onToggleTheme, uiMode = 'sim
     const res = await window.electronAPI.config.validateKey({ apiKey: apiKey.trim() });
     setValidating(false);
     setValidateMsg(res.ok ? '✓ Key is valid' : `✗ ${res.error}`);
+  }
+
+  async function handleSaveAutoRepair(enabled: boolean) {
+    setRepairSaving(true);
+    setRepairError(false);
+    try {
+      await window.electronAPI.config.set({ autoRepair: enabled });
+      setAutoRepair(enabled);
+    } catch {
+      setRepairError(true);
+    } finally {
+      setRepairSaving(false);
+    }
   }
 
   async function handleSaveMockMode(v: boolean) {
@@ -146,6 +165,22 @@ export function Settings({ onClose, theme = 'dark', onToggleTheme, uiMode = 'sim
           </div>
         )}
         {saveMsg && <div style={{ ...styles.feedbackMsg, color: 'var(--green)' }}>{saveMsg}</div>}
+
+        <div style={styles.mockRow}>
+          <label style={styles.mockLabel}>
+            <input
+              type="checkbox"
+              checked={autoRepair === true}
+              disabled={autoRepair === null || repairSaving}
+              aria-describedby="classic-repair-hint"
+              onChange={(e) => void handleSaveAutoRepair(e.target.checked)}
+              style={{ marginRight: 8 }}
+            />
+            {t('shell.settings.autoRepair')}
+          </label>
+          <div id="classic-repair-hint" style={styles.sectionDesc}>{t('shell.settings.autoRepairHint')}</div>
+          {repairError && <div role="alert">{t('shell.settings.autoRepairError')}</div>}
+        </div>
 
         {/* Mock mode */}
         <div style={styles.mockRow}>
@@ -249,7 +284,7 @@ export function Settings({ onClose, theme = 'dark', onToggleTheme, uiMode = 'sim
           <div>
             <div style={styles.sectionTitle}>Error Log</div>
             <div style={styles.sectionDesc}>
-              Local log of failures during testing.{' '}
+              Local summaries of recent failures.{' '}
               {errorRecords.length > 0 && (
                 <span style={{ color: '#f59e0b', fontWeight: 600 }}>
                   {errorRecords.length} entr{errorRecords.length === 1 ? 'y' : 'ies'}
@@ -303,7 +338,7 @@ export function Settings({ onClose, theme = 'dark', onToggleTheme, uiMode = 'sim
                     <span style={styles.errorLogProject}>{r.projectId}</span>
                   )}
                 </div>
-                <div style={styles.errorLogMessage}>{r.message}</div>
+                <div style={styles.errorLogMessage}>{r.message}{typeof r.metadata?.exitCode === 'number' ? ` (exit ${r.metadata.exitCode})` : ''}</div>
                 {r.detail && (
                   <pre style={styles.errorLogDetail}>{r.detail}</pre>
                 )}

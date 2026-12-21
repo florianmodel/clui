@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import type { Workflow, UISchema, ExecCompleteEvent, ExecLogEvent } from '@gui-bridge/shared';
 import { buildCommand, describeExecution } from '@gui-bridge/shared';
-import { useLogEvents, useCompleteEvent } from '../../hooks/useIPC.js';
+import { useLogEvents } from '../../hooks/useIPC.js';
 import { StepRenderer } from './StepRenderer.js';
 import { CommandPreview } from './CommandPreview.js';
 import { FileCard } from '../OutputPanel/FileCard.js';
@@ -59,13 +59,11 @@ export function WorkflowPanel({ workflow, schema, onLog, onClearLogs, projectId,
   const [fixExplanation, setFixExplanation] = useState<string | null>(null);
   const [fixDiagnosis, setFixDiagnosis] = useState<{ errorClass: string; shortReason: string } | null>(null);
   const [fixAttempts, setFixAttempts] = useState(0);
-  const [failedCommand, setFailedCommand] = useState<string>('');
   const activeRunIdRef = useRef<string | null>(null);
-  const batchRunningRef = useRef(false);
-
-  // Keep a ref in sync so the complete-event callback can read fixStatus without a stale closure
-  const fixStatusRef = useRef<FixStatus>('idle');
-  useEffect(() => { fixStatusRef.current = fixStatus; }, [fixStatus]);
+  const stopped = useRef(false);
+  const detachRun = useRef<(() => void) | null>(null);
+  const [recovery, setRecovery] = useState<ExecCompleteEvent | null>(null);
+  const [saving, setSaving] = useState(false);
 
   // Accumulated error output for the auto-fix request — use a ref to avoid re-renders
   const errorOutputRef = useRef('');
@@ -113,70 +111,29 @@ export function WorkflowPanel({ workflow, schema, onLog, onClearLogs, projectId,
     setFixExplanation(null);
     setFixDiagnosis(null);
     setFixAttempts(0);
-    setFailedCommand('');
+    setRecovery(null);
     errorOutputRef.current = '';
     activeRunIdRef.current = null;
-    batchRunningRef.current = false;
     setBatchMode(false);
     setBatchFiles([]);
     setBatchProgress(null);
     setFillInput('');
     setFillStatus('idle');
     setShowAdvanced(false);
-  }, [workflow.id]);
+    return () => {
+      stopped.current = true;
+      detachRun.current?.();
+    };
+  }, [workflow]);
 
   // Forward streamed logs to App.tsx
   useLogEvents(useCallback((event) => {
     if (!activeRunIdRef.current || event.runId !== activeRunIdRef.current) return;
     if (event.stream === 'stderr' || event.stream === 'system') {
-      errorOutputRef.current += event.line + '\n';
+      errorOutputRef.current = (errorOutputRef.current + event.line + '\n').slice(-8000);
     }
     onLog(event);
   }, [onLog]));
-
-  // Handle execution complete
-  useCompleteEvent(
-    useCallback(
-      (event: ExecCompleteEvent) => {
-        if (!activeRunIdRef.current || event.runId !== activeRunIdRef.current) return;
-        activeRunIdRef.current = null;
-
-        if (batchRunningRef.current) {
-          return;
-        }
-
-        if (event.exitCode === 0) {
-          setOutputFiles(event.outputFiles);
-          setRunStatus('done');
-          // If this was a successful re-run after accepting a fix, prompt to save
-          if (fixStatusRef.current === 'rerunning') {
-            setFixStatus('save-prompt');
-          }
-          onLog({
-            runId: event.runId,
-            stream: 'system',
-            line: currentWorkflow.execute.successMessage ?? `Done! Output: ${event.outputFiles.join(', ') || '(none)'}`,
-            timestamp: Date.now(),
-          });
-        } else {
-          setRunStatus('error');
-          // If the fix attempt also failed, increment counter so next attempt gets more context
-          if (fixStatusRef.current === 'rerunning') {
-            setFixAttempts((n) => n + 1);
-            setFixStatus('idle');
-          }
-          onLog({
-            runId: event.runId,
-            stream: 'system',
-            line: `Process exited with code ${event.exitCode}. ${event.error ?? ''}`,
-            timestamp: Date.now(),
-          });
-        }
-        onRunComplete?.();
-      },
-      [currentWorkflow, onLog, onRunComplete],
-    ),
-  );
 
   const emitSystemLog = useCallback((line: string, runId?: string) => {
     onLog({
@@ -213,14 +170,56 @@ export function WorkflowPanel({ workflow, schema, onLog, onClearLogs, projectId,
     };
   }, [currentWorkflow]);
 
-  function waitForRunCompletion(runIdRef: { current: string | null }): Promise<ExecCompleteEvent> {
-    return new Promise((resolve) => {
-      const cleanup = window.electronAPI.on.complete((event) => {
-        if (!runIdRef.current || event.runId !== runIdRef.current) return;
-        cleanup();
-        resolve(event);
-      });
+  // Subscribe before invoking main. A fast process can finish before the
+  // invoke response supplies its ID, including during a batch.
+  async function runOne(wf: Workflow, inputs: Record<string, unknown>): Promise<ExecCompleteEvent> {
+    const early = new Map<string, ExecCompleteEvent>();
+    let resolve!: (event: ExecCompleteEvent) => void;
+    const completion = new Promise<ExecCompleteEvent>((done) => { resolve = done; });
+    const cleanup = window.electronAPI.on.complete((event) => {
+      if (!activeRunIdRef.current) early.set(event.runId, event);
+      else if (activeRunIdRef.current === event.runId) resolve(event);
     });
+    const interrupted = { runId: '', exitCode: -1, outputFiles: [], canceled: true };
+    const detach = () => {
+      cleanup();
+      resolve(interrupted);
+      void window.electronAPI.exec.cancel().catch(() => undefined);
+    };
+    detachRun.current = detach;
+    try {
+      const response = await window.electronAPI.exec.schemaRun({
+        workflow: wf, dockerImage: schema.dockerImage, dockerfilePath: schema.dockerfilePath,
+        inputs, outputDir, projectId,
+      });
+      if (detachRun.current !== detach) return interrupted;
+      if (!response.ok || !response.runId) {
+        return { runId: '', exitCode: -1, outputFiles: [], error: response.error, canceled: response.canceled };
+      }
+      activeRunIdRef.current = response.runId;
+      return early.get(response.runId) ?? await completion;
+    } catch (error) {
+      return { runId: '', exitCode: -1, outputFiles: [], error: error instanceof Error ? error.message : 'Could not start the job.' };
+    } finally {
+      cleanup();
+      if (detachRun.current === detach) {
+        detachRun.current = null;
+        activeRunIdRef.current = null;
+      }
+    }
+  }
+
+  async function retrySave() {
+    if (!recovery || saving || !outputDir) return;
+    setSaving(true);
+    try {
+      const result = await window.electronAPI.exec.retrySave({ runId: recovery.runId, outputDir });
+      setOutputFiles((files) => [...new Set([...files, ...result.outputFiles])]);
+      setRecovery(result.recoverable ? result : null);
+      if (result.exitCode === 0) setRunStatus(batchMode ? 'idle' : 'done');
+      else emitSystemLog(result.error ?? 'Could not save your results.');
+    } catch { emitSystemLog('Could not save your results. Try again.'); }
+    finally { setSaving(false); }
   }
 
   function handleChange(stepId: string, value: unknown) {
@@ -280,50 +279,31 @@ export function WorkflowPanel({ workflow, schema, onLog, onClearLogs, projectId,
     setRunStatus('running');
     setBatchProgress({ current: 0, total: batchFiles.length });
     errorOutputRef.current = '';
-    batchRunningRef.current = true;
-
+    stopped.current = false;
     const allOutputFiles: string[] = [];
     let hadFailures = false;
-    try {
-      for (let i = 0; i < batchFiles.length; i++) {
-        const file = batchFiles[i];
-        const filename = file.split('/').pop() ?? file;
-        const pendingRunId = { current: null as string | null };
-        const completion = waitForRunCompletion(pendingRunId);
-
-        const response = await window.electronAPI.exec.schemaRun({
-          workflow: currentWorkflow,
-          dockerImage: schema.dockerImage,
-          dockerfilePath: schema.dockerfilePath,
-          inputs: { ...values, [batchFileStep.id]: file },
-          outputDir,
-          projectId,
-        });
-        if (!response.ok || !response.runId) {
-          hadFailures = true;
-          emitSystemLog(`Failed to start: ${response.error ?? 'unknown'}`);
-          continue;
-        }
-
-        pendingRunId.current = response.runId;
-        activeRunIdRef.current = response.runId;
-        emitSystemLog(`--- File ${i + 1}/${batchFiles.length}: ${filename} ---`, response.runId);
-
-        const result = await completion;
-        if (result.exitCode === 0) {
-          allOutputFiles.push(...result.outputFiles);
-        } else {
-          hadFailures = true;
-          emitSystemLog(`Process exited with code ${result.exitCode}. ${result.error ?? ''}`, response.runId);
-        }
-        setBatchProgress({ current: i + 1, total: batchFiles.length });
+    let processed = 0;
+    for (const file of batchFiles) {
+      if (stopped.current) break;
+      const filename = file.split('/').pop() ?? file;
+      emitSystemLog(`--- File ${processed + 1}/${batchFiles.length}: ${filename} ---`);
+      const result = await runOne(currentWorkflow, { ...values, [batchFileStep.id]: file });
+      allOutputFiles.push(...result.outputFiles);
+      if (result.recoverable) {
+        setRecovery(result);
+        hadFailures = true;
+        break;
       }
-    } finally {
-      batchRunningRef.current = false;
+      if (result.canceled || stopped.current) { stopped.current = true; break; }
+      if (result.exitCode !== 0) {
+        hadFailures = true;
+        emitSystemLog(result.error ?? 'Could not process this file.');
+      }
+      setBatchProgress({ current: ++processed, total: batchFiles.length });
     }
-
     setOutputFiles(allOutputFiles);
-    setRunStatus(hadFailures ? 'error' : 'done');
+    setRunStatus(hadFailures ? 'error' : stopped.current ? 'idle' : 'done');
+    emitSystemLog(`Processed ${processed} of ${batchFiles.length} files. Saved ${allOutputFiles.length} results.`);
     setBatchProgress(null);
     onRunComplete?.();
   }
@@ -381,37 +361,38 @@ export function WorkflowPanel({ workflow, schema, onLog, onClearLogs, projectId,
     setRunStatus('running');
     // Reset error capture buffer for this new run
     errorOutputRef.current = '';
-    // Capture command for potential auto-fix request
-    setFailedCommand(buildCommand(wf, values));
-
-    const response = await window.electronAPI.exec.schemaRun({
-      workflow: wf,
-      dockerImage: schema.dockerImage,
-      dockerfilePath: schema.dockerfilePath,
-      inputs: values,
-      outputDir,
-      projectId,
-    });
-
-    if (!response.ok || !response.runId) {
-      activeRunIdRef.current = null;
-      setRunStatus('error');
-      emitSystemLog(`Failed to start: ${response.error ?? 'unknown'}`);
+    stopped.current = false;
+    const result = await runOne(wf, values);
+    setOutputFiles(result.outputFiles);
+    if (result.recoverable) setRecovery(result);
+    if (result.canceled && !result.recoverable) {
+      setRunStatus('idle');
+      setFixStatus('idle');
       return;
     }
-
-    activeRunIdRef.current = response.runId;
+    if (result.exitCode === 0) {
+      setRunStatus('done');
+      if (workflowOverride) setFixStatus('save-prompt');
+      emitSystemLog(wf.execute.successMessage ?? `Done! Saved ${result.outputFiles.length} results.`, result.runId);
+    } else {
+      setRunStatus('error');
+      if (workflowOverride) {
+        setFixAttempts((n) => n + 1);
+        setFixStatus('idle');
+      }
+      errorOutputRef.current = (errorOutputRef.current + (result.error ?? '')).slice(-8000);
+      emitSystemLog(result.error ?? 'Could not complete the job.', result.runId);
+    }
+    onRunComplete?.();
   }
 
   async function handleAutofix() {
     setFixStatus('thinking');
 
     const res = await window.electronAPI.exec.autofix({
+      manual: true,
       workflow: currentWorkflow,
-      failedCommand,
-      // Accumulate error context across retries — don't slice, keep growing
       errorOutput: errorOutputRef.current,
-      inputValues: values,
     });
 
     if (!res.ok || !res.execute || !res.explanation) {
@@ -629,7 +610,7 @@ export function WorkflowPanel({ workflow, schema, onLog, onClearLogs, projectId,
             opacity: busy ? 0.7 : 1,
           }}
           onClick={() => batchMode ? handleBatchRun() : handleRun()}
-          disabled={busy || (batchMode && batchFiles.length === 0)}
+          disabled={busy || !!recovery || (batchMode && batchFiles.length === 0)}
         >
           {(fixStatus === 'thinking') && '🔍 Analyzing error…'}
           {(fixStatus === 'rerunning') && '⏳ Re-running with fix…'}
@@ -643,19 +624,26 @@ export function WorkflowPanel({ workflow, schema, onLog, onClearLogs, projectId,
           )}
         </button>
 
-        {busy && fixStatus !== 'thinking' && fixStatus !== 'rerunning' && (
+        {busy && fixStatus !== 'thinking' && (
           <button
             type="button"
             style={styles.stopBtn}
-            onClick={() => window.electronAPI.exec.cancel()}
+            onClick={() => { stopped.current = true; void window.electronAPI.exec.cancel(); }}
           >
             ■ Stop
           </button>
         )}
       </div>
 
+      {recovery && (
+        <div role="alert">
+          <p>Saving stopped. Select an output folder above to save the remaining results.</p>
+          <button type="button" disabled={saving} onClick={() => void retrySave()}>{saving ? 'Saving…' : 'Retry saving'}</button>
+        </div>
+      )}
+
       {/* Auto-fix button — shown after an error, when not already fixing */}
-      {runStatus === 'error' && fixStatus === 'idle' && (
+      {runStatus === 'error' && !recovery && fixStatus === 'idle' && (
         fixAttempts < 3 ? (
           <button type="button" style={styles.autofixBtn} onClick={handleAutofix}>
             🔧 {fixAttempts === 0 ? 'Auto-fix with AI' : `Auto-fix with AI (attempt ${fixAttempts + 1})`}

@@ -160,3 +160,13 @@ describe('ProjectManager.prepareNativeRuntime', () => {
     await expect(manager.prepareNativeRuntime(null, 'someone--thing', () => {})).resolves.toBeNull();
   });
 });
+
+it('uses the pinned Python recipe without Docker for pdf2docx', async () => {
+  const { manager, run, checkHealth } = setup({ canUv: true });
+  await expect(run('ArtifexSoftware--pdf2docx')).resolves.toMatchObject({ binary: 'pdf2docx' });
+  expect(manager.pythonTools.install).toHaveBeenCalledWith(
+    expect.objectContaining({ package: 'pdf2docx', version: '0.5.13' }),
+    'ArtifexSoftware--pdf2docx', expect.any(Function),
+  );
+  expect(checkHealth).not.toHaveBeenCalled();
+});

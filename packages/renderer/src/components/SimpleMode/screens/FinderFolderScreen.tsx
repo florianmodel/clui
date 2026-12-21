@@ -58,14 +58,14 @@ export function FinderFolderScreen({ folderPath, onBack, onOpenProject, onInstal
     } finally {
       if (!quiet) setLoading(false);
     }
-  }, [folderPath]);
+  }, [folderPath, t]);
 
   useEffect(() => { void loadContext(); }, [loadContext]);
 
   useEffect(() => {
     const cleanupLog = window.electronAPI.on.folderRunLog((event: FolderRunLogEvent) => {
       if (!runIdRef.current || event.runId !== runIdRef.current) return;
-      setLogs((prev) => [...prev, event]);
+      setLogs((prev) => [...prev.slice(-999), event]);
     });
     const cleanupUrl = window.electronAPI.on.folderRunUrl((event: FolderRunUrlEvent) => {
       if (!runIdRef.current || event.runId !== runIdRef.current) return;
@@ -87,9 +87,12 @@ export function FinderFolderScreen({ folderPath, onBack, onOpenProject, onInstal
       cleanupLog();
       cleanupUrl();
       cleanupComplete();
-      if (runIdRef.current) void window.electronAPI.folder.cancel();
     };
-  }, [loadContext]);
+  }, [loadContext, t]);
+
+  useEffect(() => () => {
+    if (runIdRef.current) void window.electronAPI.folder.cancel();
+  }, [folderPath]);
 
   const primaryAction = useMemo(() => {
     if (!context) return null;

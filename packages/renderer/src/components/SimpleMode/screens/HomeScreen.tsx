@@ -6,6 +6,7 @@ import './HomeScreen.css';
 
 interface Props {
   things: Thing[];
+  offline?: boolean;
   onAsk: (intent: string) => void;
   onVoice: () => void;
   onOpenThing: (thing: Thing) => void;
@@ -22,7 +23,7 @@ interface Props {
  * folder or a recent one) sits behind the attach button, and a file can be
  * dropped anywhere on the page. Your things live in the sidebar.
  */
-export function HomeScreen({ onAsk, onVoice, onOpenFile, onOpenFolder, onOpenRecent, initialQuery }: Props) {
+export function HomeScreen({ offline, onAsk, onVoice, onOpenFile, onOpenFolder, onOpenRecent, initialQuery }: Props) {
   const t = useT();
   const [text, setText] = useState(initialQuery ?? '');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -83,7 +84,7 @@ export function HomeScreen({ onAsk, onVoice, onOpenFile, onOpenFolder, onOpenRec
           <div className="home__actions">
             {text.trim()
               ? <IconButton icon="send" label={t('assistant.home.go')} type="submit" />
-              : <IconButton icon="mic" label={t('assistant.home.talkInstead')} onClick={onVoice} />}
+              : <IconButton disabled={offline} icon="mic" label={t('assistant.home.talkInstead')} onClick={onVoice} />}
           </div>
         </form>
 

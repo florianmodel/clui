@@ -31,15 +31,17 @@ export class WebAppDetector {
 
       const scripts = pkg.scripts ?? {};
       const dependencies = { ...pkg.dependencies, ...pkg.devDependencies };
-      const framework = WEB_DEPENDENCIES.find((name) => name in dependencies);
+      const startScript = ['dev', 'start', 'serve', 'preview'].find(name =>
+        typeof scripts[name] === 'string' && scripts[name].trim());
+      if (!startScript) return null;
+      const command = scripts[startScript];
+      const direct = command.match(/^(vite|next|astro|nuxt|ng)(?:\s|$)/)?.[1];
+      const framework = direct === 'ng' ? '@angular/core' : direct ?? WEB_DEPENDENCIES.find((name) => name in dependencies);
       const scriptEntries = Object.entries(scripts);
       const looksWeb = !!framework || scriptEntries.some(([, command]) =>
         /\b(vite|next|astro|nuxt|react-scripts|webpack-dev-server|serve\b|http-server)\b/i.test(command),
       );
       if (!looksWeb) return null;
-
-      const startScript = ['dev', 'start', 'serve', 'preview'].find((name) => scripts[name]);
-      if (!startScript) return null;
 
       return {
         packageManager: 'npm',

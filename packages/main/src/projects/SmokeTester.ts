@@ -1,7 +1,8 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { resolveExecution, type Step, type UISchema, type Workflow } from '@gui-bridge/shared';
+import { expectsOutputFiles } from '../executor/run-files.js';
+import { workflowNeedsNetwork, compileExecution, resolveExecution, type Step, type UISchema, type Workflow } from '@gui-bridge/shared';
 import type { ExecuteOptions, IExecutor } from '../executor/IExecutor.js';
 import { repairWorkflow, type RawCompletionClient } from '../analyzer/WorkflowRepair.js';
 
@@ -17,6 +18,7 @@ export interface SmokeConsent {
 
 export interface SmokeTestDeps {
   executor: IExecutor;
+  signal?: AbortSignal;
   /** Used to repair failing jobs. Without it jobs are tested but never repaired. */
   llm: RawCompletionClient | null;
   /** The person's request (untrusted, only used to prefer a sample format). */
@@ -91,6 +93,7 @@ export class SmokeTester {
   }
 
   private prepare(workflow: Workflow, root: string): Prepared {
+    if (workflowNeedsNetwork(workflow)) throw new Untestable('This job needs internet. Sample tests are offline.');
     const prefer = preferredExtension(this.deps.intent, this.deps.sampleExtensions());
     const inputs: Record<string, unknown> = {};
     const dirs: string[] = [];
@@ -104,7 +107,11 @@ export class SmokeTester {
             if (step.required) throw new Untestable('No sample file is available for this kind of input.');
             break;
           }
-          inputs[step.id] = step.multiple ? [sample] : sample;
+          if (step.multiple) {
+            const second = this.deps.writeSampleFile(step.accept, this.makeDir(dir, 'second'), prefer);
+            if (!second) throw new Untestable('A second sample is unavailable.');
+            inputs[step.id] = [sample, second];
+          } else inputs[step.id] = sample;
           break;
         }
         case 'directory_input': {
@@ -157,11 +164,13 @@ export class SmokeTester {
     return { inputs, outputDir, dirs, home };
   }
 
-  private async runOnce(workflow: Workflow, prepared: Prepared): Promise<{ ok: boolean; detail: string; command: string }> {
-    const execution = resolveExecution(workflow, prepared.inputs);
-    const writesOutput = /\/output\b/.test(execution.preview) || /\/output\b/.test(workflow.execute.outputDir ?? '');
+  private async runOnce(workflow: Workflow, prepared: Prepared): Promise<{ ok: boolean; detail: string }> {
     try {
+      const execution = compileExecution(workflow, prepared.inputs);
+      const writesOutput = expectsOutputFiles(workflow);
       const options: ExecuteOptions = {
+        signal: this.deps.signal,
+        workflow, inputs: prepared.inputs,
         inputBindings: execution.inputBindings,
         outputDir: prepared.outputDir,
         timeoutMs: this.deps.timeoutMs ?? SMOKE_TIMEOUT_MS,
@@ -175,17 +184,18 @@ export class SmokeTester {
       };
       const result = await this.deps.executor.run(execution, options, () => {});
       const log = [result.error, result.stderr, result.stdout].filter(Boolean).join('\n').trim();
-      if (result.exitCode !== 0) return { ok: false, detail: log || `Exited with code ${result.exitCode}.`, command: execution.preview };
+      if (result.exitCode !== 0) return { ok: false, detail: log || `Exited with code ${result.exitCode}.` };
       if (writesOutput && result.outputFiles.length === 0) {
-        return { ok: false, detail: log || 'It finished but produced no output file.', command: execution.preview };
+        return { ok: false, detail: log || 'It finished but produced no output file.' };
       }
-      return { ok: true, detail: result.sandboxed === false ? 'Tried on a sample file (without a sealed test folder on this system).' : 'Tried on a sample file.', command: execution.preview };
+      return { ok: true, detail: result.sandboxed === false ? 'Tried on a sample file (without a sealed test folder on this system).' : 'Tried on a sample file.' };
     } catch (err: unknown) {
-      return { ok: false, detail: err instanceof Error ? err.message : String(err), command: execution.preview };
+      return { ok: false, detail: err instanceof Error ? err.message : String(err) };
     }
   }
 
   async test(schema: UISchema): Promise<SmokeTestOutcome> {
+    this.deps.signal?.throwIfAborted();
     const root = fs.mkdtempSync(path.join(this.deps.tmpRoot ?? os.tmpdir(), 'clui-smoke-'));
     try {
       return await this.testIn(schema, root);
@@ -198,7 +208,7 @@ export class SmokeTester {
     const workflows = new Map(schema.workflows.map((w) => [w.id, w]));
     const results = new Map<string, JobTestResult>();
     const repaired = new Set<string>();
-    const lastFailure = new Map<string, { command: string; detail: string; inputs: Record<string, unknown> }>();
+    const lastFailure = new Map<string, string>();
     const outcome = (declined: boolean): SmokeTestOutcome => ({
       schema: { ...schema, workflows: schema.workflows.map((w) => workflows.get(w.id) ?? w) },
       results: schema.workflows.map((w) => results.get(w.id)!),
@@ -248,12 +258,14 @@ export class SmokeTester {
       const failed: string[] = [];
       for (const id of pending) {
         const w = workflows.get(id)!;
+        this.deps.signal?.throwIfAborted();
         const run = await this.runOnce(w, prepared.get(id)!);
+        this.deps.signal?.throwIfAborted();
         if (run.ok) {
           results.set(id, { workflowId: id, name: w.name, status: 'passed', detail: run.detail, repaired: repaired.has(id) });
         } else {
           failed.push(id);
-          lastFailure.set(id, { command: run.command, detail: run.detail, inputs: prepared.get(id)!.inputs });
+          lastFailure.set(id, run.detail);
           results.set(id, { workflowId: id, name: w.name, status: 'failed', detail: run.detail.slice(-500), repaired: repaired.has(id) });
         }
       }
@@ -263,11 +275,11 @@ export class SmokeTester {
       const fixedIds: string[] = [];
       for (const id of failed) {
         const w = workflows.get(id)!;
-        const failure = lastFailure.get(id)!;
         this.progress(`Fixing “${w.name}”…`);
         const fix = await repairWorkflow(this.deps.llm, {
-          workflow: w, failedCommand: failure.command, errorOutput: failure.detail, inputValues: failure.inputs,
+          workflow: w, errorOutput: lastFailure.get(id)!, signal: this.deps.signal,
         });
+        this.deps.signal?.throwIfAborted();
         if (fix.ok && fix.workflow) {
           workflows.set(id, fix.workflow);
           repaired.add(id);

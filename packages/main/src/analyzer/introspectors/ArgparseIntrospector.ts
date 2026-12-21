@@ -37,13 +37,14 @@ export class ArgparseIntrospector {
   async introspect(
     image: string,
     entrypoint: string,
+    signal?: AbortSignal,
   ): Promise<{ arguments: ArgumentInfo[]; subcommands: SubcommandInfo[]; error?: string }> {
     const result = await this.docker.runCommand(
       image,
       ['python', '/analyzer/introspect_argparse.py', entrypoint],
       {
         extraVolumes: [{ hostPath: this.scriptsDir, containerPath: '/analyzer', readOnly: true }],
-        timeout: 30_000,
+        timeout: 30_000, signal,
       },
       () => {},  // suppress log output
     );

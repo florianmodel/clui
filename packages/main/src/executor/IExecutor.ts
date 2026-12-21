@@ -1,13 +1,18 @@
-import type { InputBinding, ResolvedExecution } from '@gui-bridge/shared';
+import type { InputBinding, ResolvedExecution, Workflow } from '@gui-bridge/shared';
 import type { ExecutionResult, LogCallback } from '../docker/DockerManager.js';
 
 export interface ExecuteOptions {
+  /** Main-validated job definition used to verify output before delivery. */
+  workflow?: Workflow;
+  inputs?: Record<string, unknown>;
   /** Step-scoped mounts copied or bound into /input/<step_id>/ */
   inputBindings?: InputBinding[];
   /** Host directory where output files should be placed. If omitted, a temp dir is created. */
   outputDir?: string;
   env?: Record<string, string>;
   timeoutMs?: number;
+  signal?: AbortSignal;
+  onStage?: (stage: 'preparing' | 'processing' | 'saving', completed?: number, total?: number) => void;
   /**
    * Native runs on macOS are always sealed (see executor/sandbox-profile.ts):
    * no network, file contents readable only from the run's own folders, the

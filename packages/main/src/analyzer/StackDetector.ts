@@ -43,7 +43,7 @@ export class StackDetector {
     }
 
     // ── Entrypoint detection ─────────────────────────────────────────────
-    const { entrypoint, confidence } = StackDetector.detectEntrypoint(
+    const { entrypoint, confidence, consoleScript } = StackDetector.detectEntrypoint(
       repoDir,
       hasPyproject,
       hasSetupPy,
@@ -55,6 +55,7 @@ export class StackDetector {
       framework,
       entrypoint,
       entrypointConfidence: confidence,
+      ...(consoleScript && { consoleScript }),
       keyFiles,
       analyzerCommand,
     };
@@ -67,7 +68,7 @@ export class StackDetector {
     // with argparse doesn't shadow the real framework.
     const candidates = StackDetector.gatherPythonFiles(repoDir, 3);
 
-    let found: Set<StackInfo['framework']> = new Set();
+    const found: Set<StackInfo['framework']> = new Set();
     for (const filePath of candidates) {
       try {
         const content = fs.readFileSync(filePath, 'utf8');
@@ -119,15 +120,15 @@ export class StackDetector {
     repoDir: string,
     hasPyproject: boolean,
     hasSetupPy: boolean,
-  ): { entrypoint?: string; confidence: number } {
+  ): { entrypoint?: string; confidence: number; consoleScript?: string } {
     // 1. Try console_scripts in setup.py or pyproject.toml (high confidence)
     if (hasSetupPy) {
       const ep = StackDetector.extractConsoleScript(path.join(repoDir, 'setup.py'));
-      if (ep) return { entrypoint: ep, confidence: 0.9 };
+      if (ep) return { ...ep, confidence: 0.9 };
     }
     if (hasPyproject) {
       const ep = StackDetector.extractConsoleScript(path.join(repoDir, 'pyproject.toml'));
-      if (ep) return { entrypoint: ep, confidence: 0.9 };
+      if (ep) return { ...ep, confidence: 0.9 };
     }
 
     // 2. __main__.py
@@ -231,35 +232,20 @@ export class StackDetector {
 
   /**
    * Extract the console_scripts entry point from setup.py or pyproject.toml.
-   * Returns the raw "module:function" string (e.g. "yt_dlp:main", "black:patched_main").
+   * Keep both the installed CLI name and its module:function target.
    * Returns undefined if not found.
    */
-  private static extractConsoleScript(filePath: string): string | undefined {
+  private static extractConsoleScript(filePath: string): { entrypoint: string; consoleScript: string } | undefined {
     try {
       const content = fs.readFileSync(filePath, 'utf8');
-
-      // setup.py / setup.cfg: console_scripts = ['name = module:func']
-      const setupMatch = content.match(/console_scripts[^[]*\[([^\]]+)\]/s);
-      if (setupMatch) {
-        // Extract: 'name = "module:func"' or "name = 'module:func'"
-        const entryMatch = setupMatch[1].match(/=\s*["']([^"']+)["']/);
-        if (entryMatch) return entryMatch[1].trim(); // e.g. "yt_dlp:main"
-        // Plain form: name = module:func (no quotes)
-        const plainMatch = setupMatch[1].match(/=\s*(\S+:\S+)/);
-        if (plainMatch) return plainMatch[1].trim();
-      }
-
-      // pyproject.toml: [project.scripts] or [tool.poetry.scripts]
-      // e.g.  yt-dlp = "yt_dlp:main"
-      const pyprojectMatch = content.match(
-        /\[(?:project|tool\.poetry)\.scripts\]\s*([\s\S]*?)(?:\[|$)/,
-      );
-      if (pyprojectMatch) {
-        const entryMatch = pyprojectMatch[1].match(/=\s*"([^"]+)"/);
-        if (entryMatch) return entryMatch[1].trim(); // e.g. "yt_dlp:main"
-      }
+      // Read declarations as text. Never import or execute the package on the host.
+      const scripts = path.basename(filePath) === 'setup.py'
+        ? content.match(/console_scripts[^[]*\[([^\]]+)\]/s)?.[1]
+        : content.match(/\[(?:project|tool\.poetry)\.scripts\]\s*([\s\S]*?)(?:\[|$)/)?.[1];
+      const declaration = scripts?.match(/(?:^|,)\s*["']?([a-zA-Z0-9][\w.-]{0,99})["']?\s*=\s*["']?([\w.]+:[\w.]+)["']?\s*(?=,|$|#)/m);
+      if (declaration) return { consoleScript: declaration[1], entrypoint: declaration[2] };
     } catch {
-      // ignore
+      // Unreadable metadata, continue with ordinary script discovery.
     }
     return undefined;
   }

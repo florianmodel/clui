@@ -35,6 +35,29 @@ describe('repairWorkflow', () => {
     const r = await repairWorkflow(llmReturning({ executable: 'tool', args: ['{ghost}', '{name}'] }), req);
     expect(r.ok).toBe(false);
   });
+  it('keeps form values, the resolved command and raw tool output out of both requests', async () => {
+    const received: string[] = [];
+    const llm = {
+      async rawComplete(prompt: string) {
+        received.push(prompt);
+        return llmReturning(workflow.execute).rawComplete(prompt);
+      },
+    };
+    const r = await repairWorkflow(llm, {
+      workflow,
+      failedCommand: 'tool /some/private-file --password anothersecret',
+      inputValues: { name: 'private form text' },
+      errorOutput: 'Permission denied opening /some/other-private-file: private file contents',
+    });
+    expect(r.ok).toBe(true);
+    expect(received).toHaveLength(2);
+    for (const prompt of received) {
+      expect(prompt).toContain('permission-denied');
+      expect(prompt).toContain('/output/{name}');
+      expect(prompt).not.toMatch(/private-file|anothersecret|private form text|private file contents/);
+    }
+  });
+
   it('rejects non-JSON replies', async () => {
     const r = await repairWorkflow({ rawComplete: async () => 'sorry' }, req);
     expect(r.ok).toBe(false);
@@ -52,4 +75,21 @@ describe('intent', () => {
     expect(prompt).toContain('"convert photos"');
     expect(buildSchemaGenerationPrompt(dump, 'img')).not.toContain('What the person asked for');
   });
+});
+
+it('does not send an unsupported input format to AI repair', async () => {
+  const rawComplete = async () => { throw new Error('unexpected model call'); };
+  let calls = 0;
+  const result = await repairWorkflow({ rawComplete: async () => { calls++; return rawComplete(); } },
+    { ...req, errorOutput: "Unknown input format 'example'" });
+  expect(result.ok).toBe(false);
+  expect(calls).toBe(0);
+});
+
+it('requests the selected UI language and requires directional evidence', () => {
+  const dump = { stack: {}, readme: { usageExamples: [] }, arguments: [], subcommands: [] } as never;
+  const prompt = buildSchemaGenerationPrompt(dump, 'img', { language: 'de', intent: 'convert my document' });
+  expect(prompt).toContain('in German');
+  expect(prompt).toContain('A format it can write is not necessarily a format it can read');
+  expect(prompt).not.toContain('plain English');
 });

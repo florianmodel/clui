@@ -1,114 +1,75 @@
-import { useState } from 'react';
-import type { ErrorRecord } from '@gui-bridge/shared';
-import { Button, Field } from '../ui/index.js';
+import { useEffect, useState } from 'react';
+import { diagnosticSignals, isDiagnosticSignal, type ErrorLogGetResponse } from '@gui-bridge/shared';
+import { Button, Disclosure } from '../ui/index.js';
 import { useT } from '../../i18n/index.js';
-import '../SimpleMode/components/AIKeyForm.css';
 
-interface Props {
-  compact?: boolean;
+type Context = {
+  area: 'setup' | 'command' | 'start' | 'destination' | 'save' | 'sample' | 'search' | 'compatibility' | 'assistant' | 'voice' | 'general';
+  error?: string;
+  exitCode?: number;
+};
+
+export function ReportProblem(props: Context) {
+  const t = useT();
+  return <Disclosure label={t('feedback.report')}><FeedbackSection compact context={props} /></Disclosure>;
 }
 
-const SUPPORT_EMAIL = 'support@clui.ai';
-const MAX_LOG_CHARS = 12_000;
+// Never put user input, raw log text, file names or identifiers in a URL.
+// The person describes the issue in the destination's editor.
+function summary({ area, error, exitCode }: Context, data?: ErrorLogGetResponse) {
+  const info = data?.runtime;
+  const lines = [info ? `CLUI ${info.version} · ${info.platform} ${info.arch}` : 'CLUI', area];
+  if (Number.isSafeInteger(exitCode)) lines.push(`exit=${exitCode}`);
+  lines.push(...diagnosticSignals(error));
+  if (area === 'general') {
+    for (const record of data?.records.slice(0, 3) ?? []) {
+      const flags = record.metadata?.signals;
+      const signals = Array.isArray(flags) ? flags.filter(isDiagnosticSignal).slice(0, 4) : [];
+      const code = record.metadata?.exitCode;
+      lines.push([record.category, ...signals, Number.isSafeInteger(code) ? `exit=${code}` : ''].filter(Boolean).join(' · '));
+    }
+  }
+  return lines.join('\n');
+}
 
-export function FeedbackSection({ compact = false }: Props) {
+export function FeedbackSection({ compact = false, context = { area: 'general' } }: { compact?: boolean; context?: Context }) {
   const t = useT();
-  const [message, setMessage] = useState('');
-  const [attachLogs, setAttachLogs] = useState(true);
-  const [sending, setSending] = useState(false);
+  const [data, setData] = useState<ErrorLogGetResponse>();
   const [status, setStatus] = useState('');
+  useEffect(() => {
+    let active = true;
+    void window.electronAPI.errorLog.get().then(res => { if (active) setData(res); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  const report = summary(context, data);
 
-  async function sendFeedback() {
-    const trimmed = message.trim();
-    if (!trimmed) return;
-
-    setSending(true);
+  async function share(copy: boolean) {
     setStatus('');
-
     try {
-      const logs = attachLogs ? await loadLogsForEmail() : '';
-      const subject = encodeURIComponent('CLUI feedback');
-      const body = encodeURIComponent([
-        trimmed,
-        '',
-        '--',
-        'Sent from CLUI',
-        logs,
-      ].filter(Boolean).join('\n'));
-
-      await window.electronAPI.app.openExternal(`mailto:${SUPPORT_EMAIL}?subject=${subject}&body=${body}`);
-      setStatus(t('feedback.opened'));
-      setMessage('');
-    } catch (err) {
-      void err;
-      setStatus(t('feedback.failed', { email: SUPPORT_EMAIL }));
-    } finally {
-      setSending(false);
+      if (copy) {
+        await window.electronAPI.clipboard.write(report);
+        setStatus(t('feedback.copied'));
+      } else {
+        const url = new URL('mailto:support@clui.ai');
+        url.search = 'subject=' + encodeURIComponent(`CLUI · ${context.area}`) + '&body=' +
+          encodeURIComponent(t('feedback.question') + '\r\n\r\n\r\n---\r\n' + report.replaceAll('\n', '\r\n'));
+        await window.electronAPI.app.openExternal(url.href);
+      }
+    } catch {
+      setStatus(t('feedback.unavailable'));
     }
   }
 
   return (
     <section className={compact ? 'ui-stack' : 'ui-stack fb--card'}>
-      {!compact && <h3 className="ui-h3">{t('feedback.title')}</h3>}
-      <Field label={t('feedback.message')} hint={t('feedback.hint', { email: SUPPORT_EMAIL })}>
-        {({ inputId, describedBy }) => (
-          <textarea
-            id={inputId}
-            aria-describedby={describedBy}
-            className="ui-input"
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            placeholder={t('feedback.placeholder')}
-            rows={compact ? 3 : 4}
-          />
-        )}
-      </Field>
-
-      <label className="fb__check">
-        <input type="checkbox" checked={attachLogs} onChange={(e) => setAttachLogs(e.target.checked)} />
-        <span>
-          {t('feedback.attachLogs')}
-          <span className="ui-field__hint" style={{ display: 'block' }}>{t('feedback.attachHint')}</span>
-        </span>
-      </label>
-
+      {!compact && <h3 className="ui-h3">{t('feedback.report')}</h3>}
+      <p className="ui-small">{t('feedback.privacy')}</p>
+      <pre className="ui-small ui-muted" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{report}</pre>
       <div className="ui-row">
-        <Button variant="primary" loading={sending} disabled={!message.trim()} onClick={() => void sendFeedback()}>
-          {t('feedback.write')}
-        </Button>
-        <span className="ui-small ui-muted">{t('feedback.writeHint')}</span>
+        <Button size="sm" onClick={() => void share(false)}>{t('feedback.email')}</Button>
+        <Button size="sm" variant="ghost" icon="copy" onClick={() => void share(true)}>{t('setup.copy')}</Button>
       </div>
-
-      {status && <div className="ui-small ui-muted" role="status">{status}</div>}
+      {status && <span className="ui-small" role="status">{status}</span>}
     </section>
   );
-}
-
-async function loadLogsForEmail(): Promise<string> {
-  const res = await window.electronAPI.errorLog.get();
-  const records = res.records.slice(0, 25);
-  if (records.length === 0) {
-    return '\nLogs: no recent errors recorded.';
-  }
-
-  const lines = records.map(formatRecord).join('\n\n');
-  const truncated = lines.length > MAX_LOG_CHARS
-    ? `${lines.slice(0, MAX_LOG_CHARS)}\n\n[Log excerpt truncated]`
-    : lines;
-
-  return [
-    '',
-    'Recent CLUI logs:',
-    `Log file: ${res.logPath}`,
-    truncated,
-  ].join('\n');
-}
-
-function formatRecord(record: ErrorRecord): string {
-  return [
-    `[${record.timestamp}] ${record.category}`,
-    record.projectId ? `Project: ${record.projectId}` : '',
-    record.message,
-    record.detail ? `Detail: ${record.detail}` : '',
-  ].filter(Boolean).join('\n');
 }

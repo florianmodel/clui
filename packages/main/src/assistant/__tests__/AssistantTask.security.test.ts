@@ -118,10 +118,10 @@ describe('VoiceAssistant.carryOut', () => {
     return { assistant: new VoiceAssistant({ apiKey: 'sk-or-secret', chatModel: 'test/model', fetcher }), bodies };
   }
 
-  async function conversation(assistant: VoiceAssistant, text: string): Promise<string> {
+  async function conversation(assistant: VoiceAssistant, text: string) {
     const { sessionId } = await assistant.turn({});
-    await assistant.turn({ sessionId, text });
-    return sessionId!;
+    const { plan } = await assistant.turn({ sessionId, text });
+    return { sessionId: sessionId!, planId: plan?.id ?? 'missing' };
   }
 
   const files: TaskAttachment[] = [
@@ -132,9 +132,9 @@ describe('VoiceAssistant.carryOut', () => {
 
   it('works only from an agreed plan, and sends the conversation, plan and files', async () => {
     const { assistant, bodies } = assistantWith([plan('assistant'), '## In short\nThe results are normal.']);
-    const sessionId = await conversation(assistant, 'please explain my letter');
-    expect((await assistant.taskPlan(sessionId)).needsFiles).toBe(true);
-    const done = await assistant.carryOut(sessionId, files);
+    const action = await conversation(assistant, 'please explain my letter');
+    expect(assistant.requirePlan(action, 'assistant').offer.needsFiles).toBe(true);
+    const done = await assistant.carryOut(action, files);
     expect(done).toEqual({ title: 'Explain the doctor’s letter', answer: '## In short\nThe results are normal.' });
 
     const request = bodies[bodies.length - 1] as { messages: Array<{ role: string; content: unknown }> };
@@ -153,7 +153,7 @@ describe('VoiceAssistant.carryOut', () => {
     await expect(asking.assistant.carryOut(await conversation(asking.assistant, 'hello'), [])).rejects.toThrow(/nothing to do/);
     const build = assistantWith([plan('build')]);
     await expect(build.assistant.carryOut(await conversation(build.assistant, 'a game'), [])).rejects.toThrow(/nothing to do/);
-    await expect(build.assistant.carryOut('123e4567-e89b-42d3-a456-426614174000', [])).rejects.toThrow(/has ended/);
+    await expect(build.assistant.carryOut({ sessionId: '123e4567-e89b-42d3-a456-426614174000', planId: 'missing' }, [])).rejects.toThrow(/has ended/);
   });
 
   it('reports an empty answer and bounds a long one', async () => {

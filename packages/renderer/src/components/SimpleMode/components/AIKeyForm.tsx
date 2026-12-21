@@ -122,6 +122,7 @@ export function AIKeyForm({ onConnected, showIntro = true }: Props) {
             {t('shell.ai.intro')}
           </p>
         )}
+        <p className="ui-muted ui-small">{t('shell.ai.privacy')}</p>
         {signingIn ? (
           <div className="ui-row aikey__waiting" role="status">
             <span>{t('shell.ai.waiting')}</span>

@@ -1,64 +1,71 @@
-/**
- * Local error logger for testing and pre-release debugging.
- * Appends structured records to a JSONL file in the app's userData directory.
- * Capped at MAX_RECORDS entries — oldest are dropped when the cap is reached.
- *
- * Location: ~/Library/Application Support/CLUI/error-log.jsonl  (macOS)
- *           ~/.config/CLUI/error-log.jsonl                       (Linux)
- *           %APPDATA%\CLUI\error-log.jsonl                       (Windows)
- */
-
-import * as fs from 'fs';
-import * as path from 'path';
+import { randomUUID } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import * as path from 'node:path';
+import type { ErrorCategory, ErrorRecord } from '@gui-bridge/shared';
+import { diagnosticSignals, isDiagnosticSignal } from './diagnostics.js';
 import { getUserDataDir } from './paths.js';
 
-export type ErrorCategory =
-  | 'run-failure'       // Tool run exited with non-zero exit code
-  | 'run-crash'         // Tool run threw an unexpected exception
-  | 'autofix-failed'    // Autofix LLM call produced no usable suggestion
-  | 'autofix-applied'   // Autofix was accepted by user (track if subsequent run succeeded)
-  | 'autofix-rerun-ok'  // Re-run after autofix succeeded
-  | 'autofix-rerun-fail'// Re-run after autofix still failed
-  | 'schema-warnings'   // Schema generation produced validator warnings
-  | 'schema-error'      // Schema generation threw / returned ok:false
-  | 'install-error'     // Project install failed
-  | 'analyzer-error';   // CLI analysis failed
+const MAX_RECORDS = 500;
+const MAX_READ_BYTES = 2 * 1024 * 1024;
 
-export interface ErrorRecord {
-  /** Short timestamp-based unique id */
-  id: string;
-  /** ISO 8601 timestamp */
-  timestamp: string;
-  category: ErrorCategory;
-  /** Installed project id, e.g. "yt-dlp--yt-dlp" */
-  projectId?: string;
-  /** Workflow id within the project schema */
-  workflowId?: string;
-  /** One-line human summary */
-  message: string;
-  /**
-   * Structured detail: last N chars of stderr, LLM output, list of warnings, etc.
-   * Kept short (≤1000 chars) to avoid bloating the log file.
-   */
-  detail?: string;
-  /** Arbitrary extra context: exitCode, errorClass, diagnosisText, etc. */
-  metadata?: Record<string, unknown>;
+const MESSAGES: Record<ErrorCategory, string> = {
+  'run-failure': 'Run failed',
+  'run-crash': 'Run crashed',
+  'autofix-failed': 'Repair suggestion failed',
+  'autofix-applied': 'Repair suggestion generated',
+  'autofix-rerun-ok': 'Re-run after repair succeeded',
+  'autofix-rerun-fail': 'Re-run after repair failed',
+  'schema-warnings': 'Schema generated with warnings',
+  'schema-error': 'Schema generation failed',
+  'install-error': 'Install failed',
+  'analyzer-error': 'Analysis failed',
+};
+
+/** Keep only fixed categories/messages, normalized timestamps, numbers and
+ * recognized diagnostic signals, including when reading older log files. */
+function minimize(record: ErrorRecord): ErrorRecord | null {
+  if (!record || !Object.hasOwn(MESSAGES, record.category) || typeof record.timestamp !== 'string') return null;
+  const time = Date.parse(record.timestamp);
+  if (!Number.isFinite(time)) return null;
+
+  const metadata: NonNullable<ErrorRecord['metadata']> = {};
+  for (const key of ['exitCode', 'warningCount'] as const) {
+    const value = record.metadata?.[key];
+    if (Number.isSafeInteger(value)) metadata[key] = value;
+  }
+  if (typeof record.metadata?.repaired === 'boolean') metadata.repaired = record.metadata.repaired;
+  const signals = new Set(diagnosticSignals(record.detail));
+  if (Array.isArray(record.metadata?.signals)) {
+    for (const label of record.metadata.signals.slice(0, 20)) {
+      if (typeof label === 'string' && isDiagnosticSignal(label)) signals.add(label);
+    }
+  }
+  if (isDiagnosticSignal(record.metadata?.errorClass)) signals.add(record.metadata!.errorClass as string);
+  if (signals.size > 0) metadata.signals = [...signals];
+
+  const id = typeof record.id === 'string' && /^[a-f0-9-]{36}$/.test(record.id) ? record.id : randomUUID();
+  return {
+    id,
+    timestamp: new Date(time).toISOString(),
+    category: record.category,
+    message: MESSAGES[record.category],
+    detail: signals.size > 0 ? [...signals].join(', ') : undefined,
+    metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
+  };
 }
 
-const MAX_RECORDS = 500;
-
 export class ErrorLogger {
-  private readonly logPath: string;
-  /** In-memory cache of parsed records — loaded lazily */
   private records: ErrorRecord[] | null = null;
+  private pending: ErrorRecord[] = [];
+  private clearPending = false;
+  private drain: Promise<void> | null = null;
 
-  constructor(logPath?: string) {
-    this.logPath = logPath ?? path.join(getUserDataDir(), 'error-log.jsonl');
+  constructor(private readonly overridePath?: string) {}
+
+  private get logPath(): string {
+    return this.overridePath ?? path.join(getUserDataDir(), 'error-log.jsonl');
   }
 
-  // ── Public API ─────────────────────────────────────────────────────────────
-
-  /** Log a failed tool run (non-zero exit code). */
   logRunFailure(opts: {
     projectId?: string;
     workflowId?: string;
@@ -67,35 +74,13 @@ export class ErrorLogger {
     command?: string;
     stderrTail?: string;
   }): void {
-    this.append({
-      category: 'run-failure',
-      projectId: opts.projectId,
-      workflowId: opts.workflowId,
-      message: `Run failed: ${opts.workflowName ?? opts.workflowId ?? 'unknown'} (exit ${opts.exitCode})`,
-      detail: opts.stderrTail ? opts.stderrTail.slice(-2000) : undefined,
-      metadata: {
-        exitCode: opts.exitCode,
-        command: opts.command ? opts.command.slice(0, 500) : undefined,
-      },
-    });
+    this.append('run-failure', opts.stderrTail, { exitCode: opts.exitCode });
   }
 
-  /** Log an unexpected run crash (exception rather than exit code). */
-  logRunCrash(opts: {
-    projectId?: string;
-    workflowId?: string;
-    error: string;
-  }): void {
-    this.append({
-      category: 'run-crash',
-      projectId: opts.projectId,
-      workflowId: opts.workflowId,
-      message: `Run crashed: ${opts.error.slice(0, 120)}`,
-      detail: opts.error.slice(0, 800),
-    });
+  logRunCrash(opts: { projectId?: string; workflowId?: string; error: string }): void {
+    this.append('run-crash', opts.error);
   }
 
-  /** Log an autofix attempt result. */
   logAutofix(opts: {
     projectId?: string;
     workflowId?: string;
@@ -105,26 +90,9 @@ export class ErrorLogger {
     explanation?: string;
     error?: string;
   }): void {
-    if (opts.ok) {
-      this.append({
-        category: 'autofix-applied',
-        projectId: opts.projectId,
-        workflowId: opts.workflowId,
-        message: `Autofix applied: ${opts.explanation ?? 'no explanation'}`,
-        metadata: { errorClass: opts.errorClass, shortReason: opts.shortReason },
-      });
-    } else {
-      this.append({
-        category: 'autofix-failed',
-        projectId: opts.projectId,
-        workflowId: opts.workflowId,
-        message: `Autofix failed: ${opts.error ?? 'unknown error'}`,
-        metadata: { errorClass: opts.errorClass },
-      });
-    }
+    this.append(opts.ok ? 'autofix-applied' : 'autofix-failed', opts.error, { errorClass: opts.errorClass });
   }
 
-  /** Log the outcome of a re-run following an autofix. */
   logAutofixRerun(opts: {
     projectId?: string;
     workflowId?: string;
@@ -132,170 +100,117 @@ export class ErrorLogger {
     exitCode?: number;
     stderrTail?: string;
   }): void {
-    this.append({
-      category: opts.success ? 'autofix-rerun-ok' : 'autofix-rerun-fail',
-      projectId: opts.projectId,
-      workflowId: opts.workflowId,
-      message: opts.success
-        ? 'Re-run after autofix succeeded'
-        : `Re-run after autofix still failed (exit ${opts.exitCode ?? '?'})`,
-      detail: !opts.success && opts.stderrTail ? opts.stderrTail.slice(-600) : undefined,
-      metadata: opts.exitCode !== undefined ? { exitCode: opts.exitCode } : undefined,
-    });
+    this.append(opts.success ? 'autofix-rerun-ok' : 'autofix-rerun-fail', opts.stderrTail, { exitCode: opts.exitCode });
   }
 
-  /** Log non-fatal schema generation warnings (e.g. placeholder mismatches). */
-  logSchemaWarnings(opts: {
-    projectId?: string;
-    dockerImage?: string;
-    warnings: string[];
-    repaired: boolean;
-  }): void {
+  logSchemaWarnings(opts: { projectId?: string; dockerImage?: string; warnings: string[]; repaired: boolean }): void {
     if (opts.warnings.length === 0) return;
-    this.append({
-      category: 'schema-warnings',
-      projectId: opts.projectId,
-      message: `Schema generated with ${opts.warnings.length} warning(s)${opts.repaired ? ' (auto-repaired)' : ''}`,
-      detail: opts.warnings.join('\n').slice(0, 800),
-      metadata: {
-        dockerImage: opts.dockerImage,
-        warningCount: opts.warnings.length,
-        repaired: opts.repaired,
-      },
-    });
+    this.append('schema-warnings', undefined, { warningCount: opts.warnings.length, repaired: opts.repaired });
   }
 
-  /** Log a fatal schema generation error. */
-  logSchemaError(opts: {
-    projectId?: string;
-    dockerImage?: string;
-    error: string;
-  }): void {
-    this.append({
-      category: 'schema-error',
-      projectId: opts.projectId,
-      message: `Schema generation failed: ${opts.error.slice(0, 120)}`,
-      detail: opts.error.slice(0, 800),
-      metadata: { dockerImage: opts.dockerImage },
-    });
+  logSchemaError(opts: { projectId?: string; dockerImage?: string; error: string }): void {
+    this.append('schema-error', opts.error);
   }
 
-  /** Log a project install failure. */
-  logInstallError(opts: {
-    projectId?: string;
-    owner?: string;
-    repo?: string;
-    error: string;
-  }): void {
-    this.append({
-      category: 'install-error',
-      projectId: opts.projectId,
-      message: `Install failed for ${opts.owner}/${opts.repo}: ${opts.error.slice(0, 120)}`,
-      detail: opts.error.slice(0, 800),
-    });
+  logInstallError(opts: { projectId?: string; owner?: string; repo?: string; error: string }): void {
+    this.append('install-error', opts.error);
   }
 
-  /** Log a CLI analysis failure. */
-  logAnalyzerError(opts: {
-    projectId?: string;
-    repoDir?: string;
-    error: string;
-  }): void {
-    this.append({
-      category: 'analyzer-error',
-      projectId: opts.projectId,
-      message: `Analyzer failed: ${opts.error.slice(0, 120)}`,
-      detail: opts.error.slice(0, 800),
-      metadata: { repoDir: opts.repoDir },
-    });
+  logAnalyzerError(opts: { projectId?: string; repoDir?: string; error: string }): void {
+    this.append('analyzer-error', opts.error);
   }
 
-  /** Return all stored records, newest first. */
-  getAll(): ErrorRecord[] {
-    const records = this.load();
-    return [...records].reverse();
+  async getAll(): Promise<ErrorRecord[]> {
+    await this.flush();
+    return [...(this.records ?? [])].reverse();
   }
 
-  /** Return a summary of how many records exist per category. */
-  getSummary(): Record<string, number> {
-    const records = this.load();
-    const counts: Record<string, number> = {};
-    for (const r of records) {
-      counts[r.category] = (counts[r.category] ?? 0) + 1;
-    }
-    return counts;
+  async clear(): Promise<void> {
+    this.pending = [];
+    this.clearPending = true;
+    await this.flush();
   }
 
-  /** Wipe the log file. */
-  clear(): void {
-    this.records = [];
-    try {
-      fs.writeFileSync(this.logPath, '', 'utf8');
-    } catch {
-      // best-effort
-    }
-  }
-
-  /** Return the path to the log file (so the renderer can open it in Finder). */
   getLogPath(): string {
     return this.logPath;
   }
 
-  // ── Internal helpers ───────────────────────────────────────────────────────
-
-  private append(partial: Omit<ErrorRecord, 'id' | 'timestamp'>): void {
-    const record: ErrorRecord = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      timestamp: new Date().toISOString(),
-      ...partial,
-    };
-
-    const records = this.load();
-    records.push(record);
-
-    // Trim to cap
-    const trimmed = records.length > MAX_RECORDS ? records.slice(records.length - MAX_RECORDS) : records;
-    this.records = trimmed;
-
-    this.flush(trimmed);
+  private append(category: ErrorCategory, detail?: string, metadata?: ErrorRecord['metadata']): void {
+    const record = minimize({
+      id: randomUUID(), timestamp: new Date().toISOString(), category, message: MESSAGES[category], detail, metadata,
+    });
+    if (!record) return;
+    if (this.pending.length === MAX_RECORDS) this.pending.shift();
+    this.pending.push(record);
+    void this.flush();
   }
 
-  private load(): ErrorRecord[] {
-    if (this.records !== null) return this.records;
+  /** Coalesce bursts into a single writer, with bounded pending records. */
+  private flush(): Promise<void> {
+    this.drain ??= this.drainWrites();
+    return this.drain;
+  }
 
+  private async drainWrites(): Promise<void> {
+    // Let flush set the active writer before processing an empty queue.
+    await Promise.resolve();
     try {
-      if (!fs.existsSync(this.logPath)) {
-        this.records = [];
-        return this.records;
+      if (this.records === null) this.records = await this.load();
+      while (this.clearPending || this.pending.length > 0) {
+        const previous: ErrorRecord[] = this.clearPending ? [] : this.records;
+        this.clearPending = false;
+        this.records = [...previous, ...this.pending].slice(-MAX_RECORDS);
+        this.pending = [];
+        await this.write(this.records);
       }
-      const content = fs.readFileSync(this.logPath, 'utf8');
-      this.records = content
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => {
-          try { return JSON.parse(line) as ErrorRecord; }
-          catch { return null; }
-        })
-        .filter((r): r is ErrorRecord => r !== null);
-    } catch {
-      this.records = [];
+    } finally {
+      this.drain = null;
     }
-
-    return this.records;
   }
 
-  private flush(records: ErrorRecord[]): void {
+  private async load(): Promise<ErrorRecord[]> {
     try {
-      // Records contain resolved command lines (which can include user-supplied
-      // argument values) — keep the file owner-only.
-      fs.mkdirSync(path.dirname(this.logPath), { recursive: true, mode: 0o700 });
-      const content = records.map((r) => JSON.stringify(r)).join('\n') + (records.length > 0 ? '\n' : '');
-      fs.writeFileSync(this.logPath, content, { encoding: 'utf8', mode: 0o600 });
+      const file = await fs.open(this.logPath, 'r');
+      let content: string;
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile()) return [];
+        const buffer = Buffer.alloc(Math.min(stat.size, MAX_READ_BYTES));
+        const start = stat.size - buffer.length;
+        const { bytesRead } = await file.read(buffer, 0, buffer.length, start);
+        content = buffer.toString('utf8', 0, bytesRead);
+        if (start > 0) content = content.slice(content.indexOf('\n') + 1);
+      } finally {
+        await file.close();
+      }
+      const records = content.trimEnd().split('\n').slice(-MAX_RECORDS).flatMap((line): ErrorRecord[] => {
+        try {
+          const record = minimize(JSON.parse(line) as ErrorRecord);
+          return record ? [record] : [];
+        } catch {
+          return [];
+        }
+      });
+      // Replace older files before exposing the log path, including their mode.
+      await this.write(records);
+      return records;
     } catch {
-      // best-effort — never crash the app because of logging
+      return [];
+    }
+  }
+
+  private async write(records: ErrorRecord[]): Promise<void> {
+    const temp = `${this.logPath}.${randomUUID()}.tmp`;
+    try {
+      await fs.mkdir(path.dirname(this.logPath), { recursive: true, mode: 0o700 });
+      const content = records.map((r) => JSON.stringify(r) + '\n').join('');
+      await fs.writeFile(temp, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      await fs.rename(temp, this.logPath);
+    } catch {
+      // The local log is best-effort.
+      await fs.rm(temp, { force: true }).catch(() => {});
     }
   }
 }
 
-/** Singleton instance used across the main process. */
 export const errorLogger = new ErrorLogger();

@@ -154,6 +154,16 @@ setup(
       expect(info.analyzerCommand).toEqual(['python', '-m', 'myapp.cli']);
     });
 
+    it('retains the declared console command when its module has a different name', () => {
+      writeFile(tmpDir, 'setup.py', 'setup(entry_points={"console_scripts": ["convert-data=package.main:run"]})');
+      expect(StackDetector.detect(tmpDir)).toMatchObject({ consoleScript: 'convert-data', entrypoint: 'package.main:run' });
+    });
+
+    it('does not interpret a path as a console command', () => {
+      writeFile(tmpDir, 'pyproject.toml', '[project.scripts]\n"../tool" = "package.main:run"');
+      expect(StackDetector.detect(tmpDir).consoleScript).toBeUndefined();
+    });
+
     it('returns confidence 0 when no entrypoint found', () => {
       writeFile(tmpDir, 'requirements.txt', '');
       writeFile(tmpDir, 'utils.py', 'def helper(): pass');

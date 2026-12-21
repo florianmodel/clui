@@ -1,4 +1,4 @@
-import * as fs from 'fs';
+import { promises as fs } from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { spawn } from 'child_process';
@@ -7,7 +7,8 @@ import { assertSafeBindingIds } from './binding-guard.js';
 import { executableSearchPath, managedToolReadRoots, resolveExecutable } from '../runtime/SystemPath.js';
 import type { ExecutionResult, LogCallback } from '../docker/DockerManager.js';
 import type { IExecutor, ExecuteOptions, CaptureResult } from './IExecutor.js';
-import { deliverOutputs, listFiles } from './output-delivery.js';
+import { listFilesAsync } from './output-delivery.js';
+import { canceledRun, cleanRunDirs, createRunOutputDir, saveRunOutputs, stageInputFiles } from './run-files.js';
 import { SANDBOX_EXEC, buildSandboxProfile, resolveReal, sandboxAvailable, toolReadRoots } from './sandbox-profile.js';
 
 function executionEnvironment(extra?: Record<string, string>): NodeJS.ProcessEnv {
@@ -47,7 +48,8 @@ function executableLocations(execution: ResolvedExecution): string[] {
 export class NativeExecutor implements IExecutor {
   readonly name = 'Native';
 
-  private activeProcess: ReturnType<typeof spawn> | null = null;
+  private activeRun?: AbortController;
+  private cancelCommand?: () => void;
   private readonly maxCapturedBytes = 10 * 1024 * 1024;
 
   async run(
@@ -55,29 +57,29 @@ export class NativeExecutor implements IExecutor {
     opts: ExecuteOptions,
     onLog: LogCallback,
   ): Promise<ExecutionResult> {
-    const { inputBindings = [], outputDir, env, timeoutMs = 5 * 60 * 1000 } = opts;
+    const { inputBindings = [], outputDir, env, timeoutMs = 5 * 60 * 1000, onStage } = opts;
     assertSafeBindingIds(inputBindings);
 
+    const controller = new AbortController();
+    const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
+    this.activeRun = controller;
     const fileBindings = inputBindings.filter((binding) => binding.type === 'file_input');
-    const tempInputDir = fileBindings.length > 0 ? fs.mkdtempSync(path.join(os.tmpdir(), 'clui-input-')) : null;
-    // The tool always writes into a private, empty folder. Afterwards only its
-    // new files are copied to the folder the person chose (never overwriting).
-    const tempOutputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clui-output-'));
-    let scratchDir: string | null = null;
+    let tempInputDir: string | undefined;
+    let tempOutputDir: string | undefined;
+    let scratchDir: string | undefined;
+    let keepOutputs = false;
 
     try {
-      // Copy file_input steps into a temp /input tree with per-step subdirectories.
-      if (tempInputDir) {
-        for (const binding of fileBindings) {
-          const stepDir = path.join(tempInputDir, binding.stepId);
-          fs.mkdirSync(stepDir, { recursive: true });
-          for (const src of binding.sourcePaths) {
-            fs.copyFileSync(src, path.join(stepDir, path.basename(src)));
-          }
-        }
+      signal.throwIfAborted();
+      onStage?.('preparing');
+      tempOutputDir = await createRunOutputDir();
+      if (fileBindings.length > 0) {
+        tempInputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'clui-input-'));
+        await stageInputFiles(tempInputDir, fileBindings, { ...opts, signal });
       }
 
-      const rewritten = this.rewriteExecution(execution, inputBindings, tempInputDir, tempOutputDir);
+      signal.throwIfAborted();
+      const rewritten = this.rewriteExecution(execution, inputBindings, tempInputDir ?? null, tempOutputDir);
       const preview = rewritten.mode === 'shell'
         ? `sh -lc ${rewritten.shellScript ?? ''}`
         : [rewritten.executable ?? '', ...(rewritten.args ?? [])].filter(Boolean).join(' ');
@@ -91,9 +93,9 @@ export class NativeExecutor implements IExecutor {
       if (sandboxed) {
         // Private HOME, temp and working folder: the sandbox denies writes
         // (and reads) under the real home, and tools often keep caches there.
-        scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clui-run-'));
+        scratchDir = await fs.mkdtemp(path.join(os.tmpdir(), 'clui-run-'));
         const home = path.join(scratchDir, 'home');
-        for (const dir of ['cache', 'config', 'tmp']) fs.mkdirSync(path.join(home, dir), { recursive: true });
+        for (const dir of ['cache', 'config', 'tmp']) await fs.mkdir(path.join(home, dir), { recursive: true });
         runEnv = {
           HOME: home,
           TMPDIR: path.join(home, 'tmp'),
@@ -121,30 +123,39 @@ export class NativeExecutor implements IExecutor {
           ? '[Native] Sealed run: reads only the chosen files, writes only to its own folder; internet allowed for this job.'
           : '[Native] Sealed run: no internet, reads only the chosen files, writes only to its own folder.');
       }
-      const result = await this.spawnExecution(rewritten, { env: runEnv, timeoutMs, sandboxProfile, cwd }, onLog);
-
-      let outputFiles: string[] = [];
-      try {
-        outputFiles = listFiles(tempOutputDir);
-        if (outputDir) outputFiles = deliverOutputs(outputFiles, outputDir);
-      } catch (error: unknown) {
-        onLog('system', `[Native] Could not collect the result: ${error instanceof Error ? error.message : String(error)}`);
-      }
-
-      return {
-        exitCode: result.exitCode,
-        outputFiles,
-        stdout: result.stdout,
-        stderr: result.stderr,
-        error: result.exitCode !== 0 ? result.stderr || `Exited with code ${result.exitCode}` : undefined,
+      const [file, args] = rewritten.mode === 'shell'
+        ? ['sh', ['-lc', rewritten.shellScript ?? '']] as const
+        : [rewritten.executable ?? '', rewritten.args ?? []] as const;
+      const command = sandboxProfile ? [SANDBOX_EXEC, '-p', sandboxProfile, file, ...args] : [file, ...args];
+      onStage?.('processing');
+      signal.throwIfAborted();
+      const processResult = await this.spawnCommand(command, { env: runEnv, timeoutMs, cwd, signal }, onLog);
+      const result: ExecutionResult = {
+        ...processResult,
+        outputFiles: [],
+        error: processResult.exitCode !== 0 ? processResult.stderr || `Exited with code ${processResult.exitCode}` : undefined,
         sandboxed,
       };
+      if (signal.aborted) return canceledRun(result);
+      if (result.exitCode !== 0) return result;
+
+      try {
+        result.outputFiles = await listFilesAsync(tempOutputDir, signal);
+      } catch (error: unknown) {
+        if (signal.aborted) return canceledRun(result);
+        const message = `Could not collect the result: ${error instanceof Error ? error.message : String(error)}`;
+        onLog('system', `[Native] ${message}`);
+        return { ...result, exitCode: -1, error: message };
+      }
+      const saved = await saveRunOutputs(result, tempOutputDir, { ...opts, signal });
+      keepOutputs = !!saved.recovery || (!outputDir && saved.outputFiles.length > 0);
+      return saved;
+    } catch (error) {
+      if (signal.aborted) return canceledRun();
+      throw error;
     } finally {
-      if (tempInputDir) fs.rmSync(tempInputDir, { recursive: true, force: true });
-      if (scratchDir) fs.rmSync(scratchDir, { recursive: true, force: true });
-      // Without a chosen folder the private output folder is kept so the
-      // renderer can open the generated files from there.
-      if (outputDir) fs.rmSync(tempOutputDir, { recursive: true, force: true });
+      await cleanRunDirs([tempInputDir, scratchDir, keepOutputs ? undefined : tempOutputDir], onLog);
+      if (this.activeRun === controller) this.activeRun = undefined;
     }
   }
 
@@ -153,15 +164,13 @@ export class NativeExecutor implements IExecutor {
   }
 
   async cancel(): Promise<void> {
-    if (this.activeProcess) {
-      this.activeProcess.kill('SIGTERM');
-      this.activeProcess = null;
-    }
+    if (this.activeRun) this.activeRun.abort();
+    else this.cancelCommand?.();
   }
 
   private spawnCommand(
     command: string[],
-    opts: { env?: Record<string, string>; timeoutMs: number },
+    opts: { env?: Record<string, string>; timeoutMs: number; cwd?: string; signal?: AbortSignal },
     onLog: LogCallback,
   ): Promise<CaptureResult> {
     return new Promise((resolve) => {
@@ -171,10 +180,12 @@ export class NativeExecutor implements IExecutor {
         return;
       }
 
+      const useProcessGroup = process.platform !== 'win32';
       const proc = spawn(executable, args, {
         env: executionEnvironment(opts.env),
+        cwd: opts.cwd,
+        detached: useProcessGroup,
       });
-      this.activeProcess = proc;
 
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
@@ -195,26 +206,57 @@ export class NativeExecutor implements IExecutor {
         }
       });
 
-      const timer = setTimeout(() => {
-        proc.kill('SIGTERM');
-        onLog('system', `[Native] Timed out after ${opts.timeoutMs}ms`);
-      }, opts.timeoutMs);
+      let failure: string | undefined;
+      let escalation: ReturnType<typeof setTimeout> | undefined;
+      const sendSignal = (signal: NodeJS.Signals) => {
+        if (proc.pid === undefined) return;
+        try {
+          if (useProcessGroup) process.kill(-proc.pid, signal);
+          else proc.kill(signal);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+            onLog('system', `[Native] Could not stop process: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+      };
+      const stop = (reason: string) => {
+        if (failure) return;
+        failure = reason;
+        onLog('system', `[Native] ${reason}`);
+        sendSignal('SIGTERM');
+        escalation = setTimeout(() => {
+          escalation = undefined;
+          sendSignal('SIGKILL');
+          // A descendant can inherit the pipes even if it is outside the group.
+          proc.stdout.destroy();
+          proc.stderr.destroy();
+        }, 500);
+      };
+      const cancel = () => stop('Run canceled.');
+      this.cancelCommand = cancel;
+      opts.signal?.addEventListener('abort', cancel, { once: true });
+      if (opts.signal?.aborted) cancel();
+      const timer = setTimeout(() => stop(`Timed out after ${opts.timeoutMs}ms`), opts.timeoutMs);
+
+      proc.on('error', (err) => {
+        failure ??= err.message;
+        onLog('system', `[Native] Process error: ${err.message}`);
+      });
 
       proc.on('close', (code) => {
         clearTimeout(timer);
-        this.activeProcess = null;
+        if (escalation) {
+          clearTimeout(escalation);
+          // A descendant can close both pipes before its parent's TERM.
+          if (useProcessGroup) sendSignal('SIGKILL');
+        }
+        opts.signal?.removeEventListener('abort', cancel);
+        if (this.cancelCommand === cancel) this.cancelCommand = undefined;
         resolve({
-          exitCode: code ?? -1,
+          exitCode: failure ? -1 : (code ?? -1),
           stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-          stderr: Buffer.concat(stderrChunks).toString('utf8'),
+          stderr: Buffer.concat(stderrChunks).toString('utf8') || failure || '',
         });
-      });
-
-      proc.on('error', (err) => {
-        clearTimeout(timer);
-        this.activeProcess = null;
-        onLog('system', `[Native] Process error: ${err.message}`);
-        resolve({ exitCode: -1, stdout: '', stderr: err.message });
       });
     });
   }
@@ -277,65 +319,6 @@ export class NativeExecutor implements IExecutor {
       executable: execution.executable ? rewriteValue(execution.executable) : execution.executable,
       args: (execution.args ?? []).map(rewriteValue),
     };
-  }
-
-  private spawnExecution(
-    execution: ResolvedExecution,
-    opts: { env?: Record<string, string>; timeoutMs: number; sandboxProfile?: string; cwd?: string },
-    onLog: LogCallback,
-  ): Promise<CaptureResult> {
-    return new Promise((resolve) => {
-      const [file, args] = execution.mode === 'shell'
-        ? ['sh', ['-lc', execution.shellScript ?? '']] as const
-        : [execution.executable ?? '', execution.args ?? []] as const;
-      const spawnOptions = { env: executionEnvironment(opts.env), ...(opts.cwd ? { cwd: opts.cwd } : {}) };
-      const proc = opts.sandboxProfile
-        ? spawn(SANDBOX_EXEC, ['-p', opts.sandboxProfile, file, ...args], spawnOptions)
-        : spawn(file, [...args], spawnOptions);
-
-      this.activeProcess = proc;
-
-      const stdoutChunks: Buffer[] = [];
-      const stderrChunks: Buffer[] = [];
-      let stdoutBytes = 0;
-      let stderrBytes = 0;
-
-      proc.stdout.on('data', (chunk: Buffer) => {
-        stdoutBytes = this.pushBounded(stdoutChunks, stdoutBytes, chunk);
-        for (const line of chunk.toString().split('\n')) {
-          if (line.trim()) onLog('stdout', line);
-        }
-      });
-
-      proc.stderr.on('data', (chunk: Buffer) => {
-        stderrBytes = this.pushBounded(stderrChunks, stderrBytes, chunk);
-        for (const line of chunk.toString().split('\n')) {
-          if (line.trim()) onLog('stderr', line);
-        }
-      });
-
-      const timer = setTimeout(() => {
-        proc.kill('SIGTERM');
-        onLog('system', `[Native] Timed out after ${opts.timeoutMs}ms`);
-      }, opts.timeoutMs);
-
-      proc.on('close', (code) => {
-        clearTimeout(timer);
-        this.activeProcess = null;
-        resolve({
-          exitCode: code ?? -1,
-          stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-          stderr: Buffer.concat(stderrChunks).toString('utf8'),
-        });
-      });
-
-      proc.on('error', (err) => {
-        clearTimeout(timer);
-        this.activeProcess = null;
-        onLog('system', `[Native] Process error: ${err.message}`);
-        resolve({ exitCode: -1, stdout: '', stderr: err.message });
-      });
-    });
   }
 
   private pushBounded(chunks: Buffer[], currentBytes: number, chunk: Buffer): number {

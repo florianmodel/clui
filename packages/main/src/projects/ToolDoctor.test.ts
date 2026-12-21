@@ -115,3 +115,12 @@ describe('probeInstalledTool', () => {
     expect((await probeInstalledTool(script('echo "dyld: Library not loaded: libx.dylib" >&2; exit 1'), [], 5000)).status).toBe('broken');
   });
 });
+
+it('does not start a reinstall when stopped during the health check', async () => {
+  const controller = new AbortController();
+  const { doctor, reinstall } = setup([{ status: 'broken', reason: 'failed' }]);
+  const pending = doctor.ensureHealthy(meta, 'Tool', undefined, controller.signal);
+  controller.abort();
+  await expect(pending).rejects.toThrow();
+  expect(reinstall).not.toHaveBeenCalled();
+});

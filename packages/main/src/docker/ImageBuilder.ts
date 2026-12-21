@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { StackInfo } from '../analyzer/types.js';
@@ -22,38 +23,38 @@ export class ImageBuilder {
     repoDir: string,
     stack: StackInfo,
     onLog: (line: string) => void,
+    imageTag = `gui-bridge-${projectId}`.toLowerCase(),
+    signal?: AbortSignal,
   ): Promise<string> {
-    const imageTag = `gui-bridge-${projectId}`.toLowerCase();
-
+    signal?.throwIfAborted();
     const knownKey = projectId.toLowerCase();
     const knownDockerfile = KNOWN_TOOL_DOCKERFILES[knownKey];
 
     const existingDockerfile = path.join(repoDir, 'Dockerfile');
-    let dockerfilePath: string;
-    let cleanup = false;
+    let generatedDockerfile: string | undefined;
 
     if (knownDockerfile) {
       onLog(`Using optimized Dockerfile for ${projectId}…`);
-      dockerfilePath = path.join(repoDir, '.gui-bridge.Dockerfile');
-      fs.writeFileSync(dockerfilePath, knownDockerfile, 'utf8');
-      cleanup = true;
+      generatedDockerfile = knownDockerfile;
     } else if (fs.existsSync(existingDockerfile)) {
       onLog(`Found Dockerfile — building from it…`);
-      dockerfilePath = existingDockerfile;
     } else {
       onLog(`No Dockerfile found — generating one for ${stack.language} project…`);
-      const content = this.generateDockerfile(stack, repoDir);
-      dockerfilePath = path.join(repoDir, '.gui-bridge.Dockerfile');
-      fs.writeFileSync(dockerfilePath, content, 'utf8');
-      cleanup = true;
+      generatedDockerfile = this.generateDockerfile(stack, repoDir);
     }
 
+    if (!generatedDockerfile) {
+      await this.dockerBuild(imageTag, existingDockerfile, repoDir, onLog, signal);
+      return imageTag;
+    }
+
+    // The build context may already contain files or links with fixed names.
+    const dockerfilePath = path.join(repoDir, `.gui-bridge-${randomUUID()}.Dockerfile`);
+    fs.writeFileSync(dockerfilePath, generatedDockerfile, { encoding: 'utf8', flag: 'wx' });
     try {
-      await this.dockerBuild(imageTag, dockerfilePath, repoDir, onLog);
+      await this.dockerBuild(imageTag, dockerfilePath, repoDir, onLog, signal);
     } finally {
-      if (cleanup && fs.existsSync(dockerfilePath)) {
-        fs.unlinkSync(dockerfilePath);
-      }
+      fs.rmSync(dockerfilePath, { force: true });
     }
 
     return imageTag;
@@ -65,11 +66,26 @@ export class ImageBuilder {
     dockerfilePath: string,
     contextPath: string,
     onLog: (line: string) => void,
+    signal?: AbortSignal,
   ): Promise<void> {
     return new Promise((resolve, reject) => {
+      signal?.throwIfAborted();
       const proc = spawn('docker', ['build', '-t', tag, '-f', dockerfilePath, contextPath], {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
+      let timedOut = false;
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      const stop = () => {
+        proc.kill('SIGTERM');
+        killTimer = setTimeout(() => proc.kill('SIGKILL'), 2_000);
+      };
+      const timer = setTimeout(() => { timedOut = true; stop(); }, 20 * 60_000);
+      signal?.addEventListener('abort', stop, { once: true });
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (killTimer) clearTimeout(killTimer);
+        signal?.removeEventListener('abort', stop);
+      };
 
       const emit = (data: Buffer) => {
         for (const line of data.toString().split('\n')) {
@@ -82,14 +98,19 @@ export class ImageBuilder {
       proc.stderr.on('data', emit);
 
       proc.on('close', (code) => {
-        if (code === 0) {
+        cleanup();
+        if (signal?.aborted) {
+          reject(signal.reason);
+        } else if (timedOut) {
+          reject(new Error('Docker build timed out.'));
+        } else if (code === 0) {
           resolve();
         } else {
           reject(new Error(`docker build failed with exit code ${code}`));
         }
       });
 
-      proc.on('error', reject);
+      proc.on('error', (error) => { cleanup(); reject(error); });
     });
   }
 

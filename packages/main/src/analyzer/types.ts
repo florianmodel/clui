@@ -8,6 +8,7 @@ export interface StackInfo {
   entrypointConfidence: number;  // 0-1
   keyFiles: string[];
   analyzerCommand?: string[];
+  consoleScript?: string;
 }
 
 export interface ReadmeInfo {

@@ -106,7 +106,11 @@ describe('IPC security guards', () => {
 
     await confirmExecutionConsent(event, () => win, { ...base, workflowName: 'Compress\u202Egnp.exe\u0000\n\u200Fvideo\u2066' }, show);
     expect(options?.title).toBe('Compressgnp.exevideo?');
-    expect(options?.title).not.toMatch(/[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/);
+    expect(Array.from(options?.title ?? '').some((character) => {
+      const codePoint = character.codePointAt(0)!;
+      return codePoint <= 0x1f || codePoint === 0x7f || codePoint === 0x200e || codePoint === 0x200f ||
+        (codePoint >= 0x202a && codePoint <= 0x202e) || (codePoint >= 0x2066 && codePoint <= 0x2069);
+    })).toBe(false);
     expect(options?.buttons).toEqual(['Continue', 'Cancel']);
 
     await confirmExecutionConsent(event, () => win, { ...base, workflowName: 'A'.repeat(200) }, show);

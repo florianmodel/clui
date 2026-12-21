@@ -46,6 +46,8 @@ export function sanitizeConfigUpdate(req: ConfigSetRequest): ConfigSetRequest {
     }
   }
 
+  if (typeof out.autoRepair !== 'boolean') delete out.autoRepair;
+
   if ('language' in out && !isLanguageSetting(out.language)) delete out.language;
 
   return out;

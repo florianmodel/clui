@@ -6,7 +6,10 @@ interface Validator {
 }
 
 function keepStoredNetwork(execute: Workflow['execute'], stored: Workflow['execute']): Workflow['execute'] {
-  const { network: _ignored, ...rest } = execute;
+  const { network: _ignored, result: _result, outputPattern: _pattern, outputChecks: _checks, ...command } = execute;
+  // A command repair must keep the original promise about what it produces.
+  const rest = { ...command, outputDir: stored.outputDir ?? command.outputDir, result: stored.result,
+    outputPattern: stored.outputPattern, outputChecks: stored.outputChecks };
   return typeof stored.network === 'boolean' ? { ...rest, network: stored.network } : rest;
 }
 

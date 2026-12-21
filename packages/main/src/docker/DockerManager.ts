@@ -1,7 +1,48 @@
+import { listFilesAsync } from '../executor/output-delivery.js';
 import Dockerode from 'dockerode';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import type { Readable } from 'stream';
+
+/** Stop awaiting a Docker request on cancellation. Dispose resources that arrive late. */
+function untilAborted<T>(request: Promise<T>, signal: AbortSignal, onLate?: (value: T) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const abort = () => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+    request.then(value => {
+      signal.removeEventListener('abort', abort);
+      if (settled) {
+        try { onLate?.(value); } catch { /* Best effort cleanup of a late resource. */ }
+        return;
+      }
+      settled = true;
+      resolve(value);
+    }, error => {
+      signal.removeEventListener('abort', abort);
+      if (!settled) { settled = true; reject(error); }
+    });
+  });
+}
+
+/** Docker may be unavailable even for cleanup. Never hold the run open for it. */
+async function removeContainer(container: Dockerode.Container): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      container.remove({ force: true }).catch(() => {}),
+      new Promise<void>(resolve => { timer = setTimeout(resolve, 1_000); }),
+    ]);
+  } catch { /* Cleanup must not replace the original result. */ }
+  finally { clearTimeout(timer); }
+}
 
 export interface ExtraVolume {
   hostPath: string;
@@ -10,6 +51,7 @@ export interface ExtraVolume {
 }
 
 export interface RunOptions {
+  signal?: AbortSignal;
   inputDir?: string;   // host path → mounted read-only at /input
   outputDir?: string;  // host path → mounted read-write at /output
   extraVolumes?: ExtraVolume[];  // additional volume mounts
@@ -24,6 +66,9 @@ export interface RunOptions {
 }
 
 export interface ExecutionResult {
+  canceled?: boolean;
+  /** Private main-only sources. Never spread an ExecutionResult into IPC. */
+  recovery?: { remaining: string[]; directory: string };
   exitCode: number;
   outputFiles: string[];
   /** Full stdout from the container (all chunks joined) */
@@ -40,6 +85,7 @@ export type LogCallback = (stream: 'stdout' | 'stderr' | 'system', line: string)
 export class DockerManager {
   private docker: Dockerode;
   private activeContainer: Dockerode.Container | null = null;
+  private activeRun: AbortController | null = null;
   private readonly maxCapturedBytes = 10 * 1024 * 1024;
 
   constructor() {
@@ -49,9 +95,7 @@ export class DockerManager {
 
   /** Stop the currently running container, if any. */
   async cancelRunning(): Promise<void> {
-    if (this.activeContainer) {
-      await this.activeContainer.stop({ t: 0 }).catch(() => {});
-    }
+    this.activeRun?.abort(new Error('Run canceled.'));
   }
 
   // ── Health ─────────────────────────────────────────────────────────────
@@ -77,11 +121,16 @@ export class DockerManager {
 
   // ── Image management ───────────────────────────────────────────────────
 
-  async imageExists(tag: string): Promise<boolean> {
+  async imageExists(tag: string, signal?: AbortSignal): Promise<boolean> {
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(5_000);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
-      await this.docker.getImage(tag).inspect();
+      await untilAborted(this.docker.getImage(tag).inspect(), combined);
+      signal?.throwIfAborted();
       return true;
     } catch {
+      signal?.throwIfAborted();
       return false;
     }
   }
@@ -95,60 +144,66 @@ export class DockerManager {
     dockerfilePath: string,
     contextPath: string,
     onLog: LogCallback,
+    signal?: AbortSignal,
   ): Promise<{ ok: boolean; error?: string }> {
-    onLog('system', `Building image "${tag}" from ${dockerfilePath}…`);
-
-    return new Promise((resolve) => {
-      // dockerode expects a tar stream; pass the context dir and dockerfile name
-      const dockerfileRelative = path.relative(contextPath, dockerfilePath);
-
-      this.docker.buildImage(
-        { context: contextPath, src: [dockerfileRelative] },
-        { t: tag, dockerfile: dockerfileRelative },
-        (err, stream) => {
-          if (err || !stream) {
-            const msg = err?.message ?? 'No build stream returned';
-            onLog('system', `Build error: ${msg}`);
-            resolve({ ok: false, error: msg });
-            return;
-          }
-
-          this.docker.modem.followProgress(
-            stream,
-            // onFinished
-            (finishErr) => {
-              if (finishErr) {
-                onLog('system', `Build failed: ${finishErr.message}`);
-                resolve({ ok: false, error: finishErr.message });
-              } else {
-                onLog('system', `Image "${tag}" built successfully.`);
-                resolve({ ok: true });
-              }
-            },
-            // onProgress
-            (event: { stream?: string; error?: string; status?: string; id?: string }) => {
-              if (event.error) {
-                onLog('stderr', event.error.trim());
-              } else if (event.stream) {
-                const line = event.stream.trimEnd();
-                if (line) onLog('stdout', line);
-              } else if (event.status) {
-                const suffix = event.id ? ` (${event.id})` : '';
-                onLog('system', `${event.status}${suffix}`);
-              }
-            },
-          );
-        },
-      );
-    });
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(10 * 60 * 1000);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const dockerfileRelative = path.relative(contextPath, dockerfilePath);
+    let stream: Readable | undefined;
+    onLog('system', 'Building image "' + tag + '" from ' + dockerfilePath + '…');
+    try {
+      const request = new Promise<Readable>((resolve, reject) => {
+        this.docker.buildImage(
+          { context: contextPath, src: [dockerfileRelative] },
+          { t: tag, dockerfile: dockerfileRelative, abortSignal: combined },
+          (error, result) => {
+            if (error || !result) { reject(error ?? new Error('No build stream returned')); return; }
+            resolve(result as unknown as Readable);
+          },
+        );
+      });
+      stream = await untilAborted(request, combined, late => {
+        late.on('error', () => {});
+        late.destroy();
+      });
+      stream.on('error', () => {});
+      combined.throwIfAborted();
+      const progress = new Promise<void>((resolve, reject) => {
+        this.docker.modem.followProgress(stream!, error => {
+          if (error) reject(error); else resolve();
+        }, (event: { stream?: string; error?: string; status?: string; id?: string }) => {
+          if (combined.aborted) return;
+          if (event.error) onLog('stderr', event.error.trim());
+          else if (event.stream?.trimEnd()) onLog('stdout', event.stream.trimEnd());
+          else if (event.status) onLog('system', event.status + (event.id ? ' (' + event.id + ')' : ''));
+        });
+      });
+      await untilAborted(progress, combined);
+      combined.throwIfAborted();
+      onLog('system', 'Image "' + tag + '" built successfully.');
+      return { ok: true };
+    } catch (error: unknown) {
+      signal?.throwIfAborted();
+      const message = timeout.aborted ? 'The image build timed out.' : error instanceof Error ? error.message : String(error);
+      onLog('system', 'Build failed: ' + message);
+      return { ok: false, error: message };
+    } finally {
+      stream?.destroy();
+    }
   }
 
   async removeImage(tag: string): Promise<void> {
     try {
-      await this.docker.getImage(tag).remove({ force: true });
+      await untilAborted(this.docker.getImage(tag).remove({ force: true }), AbortSignal.timeout(10_000));
     } catch {
       // ignore if it doesn't exist
     }
+  }
+
+  /** Keep an installed image under a private rollback tag. */
+  async tagImage(source: string, repository: string, tag: string): Promise<void> {
+    await untilAborted(this.docker.getImage(source).tag({ repo: repository, tag }), AbortSignal.timeout(10_000));
   }
 
   // ── Container execution ────────────────────────────────────────────────
@@ -165,138 +220,109 @@ export class DockerManager {
   ): Promise<ExecutionResult> {
     const {
       inputDir, outputDir, extraVolumes = [], env = {},
-      timeout = 5 * 60 * 1000,
-      useShell = false,
-      entrypoint,
-      network = 'none',
+      timeout = 5 * 60 * 1000, useShell = false, entrypoint, network = 'none',
     } = opts;
+    const controller = new AbortController();
+    const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error('The job timed out.'));
+    }, timeout);
+    this.activeRun = controller;
+    let container: Dockerode.Container | undefined;
+    let logStream: Readable | undefined;
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
 
-    const binds: string[] = [];
-    if (inputDir) binds.push(`${inputDir}:/input:ro`);
-    if (outputDir) binds.push(`${outputDir}:/output:rw`);
-    for (const vol of extraVolumes) {
-      const mode = vol.readOnly === false ? 'rw' : 'ro';
-      binds.push(`${vol.hostPath}:${vol.containerPath}:${mode}`);
-    }
-
-    const envList = Object.entries(env).map(([k, v]) => `${k}=${v}`);
-
-    onLog('system', `Starting container: ${[image, ...command].join(' ')}`);
-
-    let container: Dockerode.Container;
     try {
-      // When useShell=true, override the image's ENTRYPOINT so we run via sh -c.
-      // This handles: image ENTRYPOINT conflicts, shell quoting, and compound commands.
+      signal.throwIfAborted();
+      const binds: string[] = [];
+      if (inputDir) binds.push(inputDir + ':/input:ro');
+      if (outputDir) binds.push(outputDir + ':/output:rw');
+      for (const vol of extraVolumes) {
+        const mode = vol.readOnly === false ? 'rw' : 'ro';
+        binds.push(vol.hostPath + ':' + vol.containerPath + ':' + mode);
+      }
+      const envList = Object.entries(env).map(([k, v]) => k + '=' + v);
+      onLog('system', 'Starting container: ' + [image, ...command].join(' '));
       const containerCmdConfig = entrypoint !== undefined
         ? { Entrypoint: entrypoint, Cmd: command }
         : useShell
           ? { Entrypoint: ['sh', '-c'], Cmd: [command.join(' ')] }
           : { Cmd: command };
 
-      container = await this.docker.createContainer({
+      container = await untilAborted(this.docker.createContainer({
         Image: image,
         ...containerCmdConfig,
         Env: envList,
         HostConfig: {
-          Binds: binds,
-          NetworkMode: network,
-          Memory: 2 * 1024 * 1024 * 1024,  // 2 GB
-          NanoCpus: 2 * 1e9,               // 2 CPUs
-          PidsLimit: 128,                  // blunt fork bombs inside the container
-          AutoRemove: true,
+          Binds: binds, NetworkMode: network,
+          Memory: 2 * 1024 * 1024 * 1024, NanoCpus: 2 * 1e9, PidsLimit: 128, AutoRemove: true,
         },
-        AttachStdout: true,
-        AttachStderr: true,
-      });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      onLog('system', `Failed to create container: ${msg}`);
-      return { exitCode: -1, outputFiles: [], stdout: '', stderr: msg, error: msg };
-    }
-
-    // Attach log stream before starting
-    const logStream = await container.attach({
-      stream: true,
-      stdout: true,
-      stderr: true,
-    });
-
-    // demuxStream splits the Docker multiplexed stream into stdout/stderr
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-    const pushBounded = this.pushBounded.bind(this);
-
-    container.modem.demuxStream(
-      logStream,
-      // stdout writable
-      {
-        write(chunk: Buffer) {
-          stdoutBytes = pushBounded(stdoutChunks, stdoutBytes, chunk);
-          const text = chunk.toString('utf8');
-          for (const line of text.split('\n')) {
-            if (line.trim()) onLog('stdout', line);
-          }
-          return true;
-        },
-        end() {},
-      } as unknown as NodeJS.WritableStream,
-      // stderr writable
-      {
-        write(chunk: Buffer) {
-          stderrBytes = pushBounded(stderrChunks, stderrBytes, chunk);
-          const text = chunk.toString('utf8');
-          for (const line of text.split('\n')) {
-            if (line.trim()) onLog('stderr', line);
-          }
-          return true;
-        },
-        end() {},
-      } as unknown as NodeJS.WritableStream,
-    );
-
-    let killTimer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      this.activeContainer = container;
-      await container.start();
-
-      // Set up timeout killer
-      killTimer = setTimeout(async () => {
-        onLog('system', `Timeout after ${timeout / 1000}s — killing container.`);
-        await container.stop({ t: 0 }).catch(() => {});
-      }, timeout);
-
-      // Wait for container to finish
-      const statusResult = await container.wait();
-
-      const exitCode: number = (statusResult as { StatusCode: number }).StatusCode;
-      onLog('system', `Container exited with code ${exitCode}.`);
-
-      const outputFiles = outputDir && fs.existsSync(outputDir)
-        ? this.collectFiles(outputDir)
-        : [];
-
+        AttachStdout: true, AttachStderr: true,
+      }), signal, late => { void removeContainer(late); });
+      signal.throwIfAborted();
+      const current = container;
+      logStream = await untilAborted(current.attach({ stream: true, stdout: true, stderr: true }), signal,
+        late => { const stream = late as unknown as Readable; stream.on('error', () => {}); stream.destroy(); }) as unknown as Readable;
+      // Docker can close the socket while a stop/remove is in flight.
+      logStream.on('error', () => {});
+      current.modem.demuxStream(
+        logStream,
+        {
+          write: (chunk: Buffer) => {
+            if (signal.aborted) return true;
+            stdoutBytes = this.pushBounded(stdoutChunks, stdoutBytes, chunk);
+            for (const line of chunk.toString('utf8').split('\n')) if (line.trim()) onLog('stdout', line);
+            return true;
+          },
+          end() {},
+        } as unknown as NodeJS.WritableStream,
+        {
+          write: (chunk: Buffer) => {
+            if (signal.aborted) return true;
+            stderrBytes = this.pushBounded(stderrChunks, stderrBytes, chunk);
+            for (const line of chunk.toString('utf8').split('\n')) if (line.trim()) onLog('stderr', line);
+            return true;
+          },
+          end() {},
+        } as unknown as NodeJS.WritableStream,
+      );
+      signal.throwIfAborted();
+      this.activeContainer = current;
+      // A start request may complete after cancellation and an earlier remove.
+      await untilAborted(current.start(), signal, () => { void removeContainer(current); });
+      signal.throwIfAborted();
+      const status = await untilAborted(current.wait(), signal);
+      signal.throwIfAborted();
+      const exitCode = (status as { StatusCode: number }).StatusCode;
+      onLog('system', 'Container exited with code ' + exitCode + '.');
+      const outputFiles = outputDir && exitCode === 0 ? await listFilesAsync(outputDir, signal) : [];
+      signal.throwIfAborted();
       return {
-        exitCode,
-        outputFiles,
+        exitCode, outputFiles,
         stdout: Buffer.concat(stdoutChunks).toString('utf8'),
         stderr: Buffer.concat(stderrChunks).toString('utf8'),
       };
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      onLog('system', `Container run failed: ${msg}`);
+      const msg = timedOut ? 'The job timed out.' : signal.aborted ? 'Run canceled.' :
+        err instanceof Error ? err.message : String(err);
+      onLog('system', 'Container run failed: ' + msg);
       return {
-        exitCode: -1,
-        outputFiles: [],
+        exitCode: -1, outputFiles: [],
         stdout: Buffer.concat(stdoutChunks).toString('utf8'),
         stderr: Buffer.concat(stderrChunks).toString('utf8') || msg,
-        error: msg,
+        error: msg, canceled: signal.aborted && !timedOut || undefined,
       };
     } finally {
-      if (killTimer) clearTimeout(killTimer);
+      clearTimeout(timer);
+      logStream?.destroy();
       if (this.activeContainer === container) this.activeContainer = null;
-      await container.remove({ force: true }).catch(() => {});
+      if (this.activeRun === controller) this.activeRun = null;
+      if (container) await removeContainer(container);
     }
   }
 
@@ -325,18 +351,5 @@ export class DockerManager {
 
     chunks.push(chunk.subarray(0, remaining));
     return this.maxCapturedBytes;
-  }
-
-  private collectFiles(dir: string): string[] {
-    const files: string[] = [];
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        files.push(...this.collectFiles(fullPath));
-      } else if (entry.isFile()) {
-        files.push(fullPath);
-      }
-    }
-    return files;
   }
 }

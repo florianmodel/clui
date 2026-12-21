@@ -1,8 +1,8 @@
 import type { AppLanguage } from '@gui-bridge/shared';
 import { randomUUID } from 'crypto';
-import type { AssistantPlan, AssistantPlanResponse, AssistantRoute, AssistantTurnRequest, AssistantTurnResponse } from '@gui-bridge/shared';
+import type { AssistantPlan, AssistantPlanAction, AssistantPlanOffer, AssistantPlanResponse, AssistantRoute, AssistantTurnRequest, AssistantTurnResponse } from '@gui-bridge/shared';
 import { VOICE_MODELS } from '../analyzer/models.js';
-import { greetingFor, withLanguage, ASSISTANT_SYSTEM_PROMPT, BUILD_SYSTEM_PROMPT, NOTHING_HEARD, NOTHING_HEARD_AGAIN, PLAN_EXTRACTION_PROMPT, SPEECH_SYSTEM_PROMPT, TASK_SYSTEM_PROMPT } from './prompt.js';
+import { decisionReplyFor, withLanguage, ASSISTANT_SYSTEM_PROMPT, BUILD_SYSTEM_PROMPT, NOTHING_HEARD, NOTHING_HEARD_AGAIN, PLAN_EXTRACTION_PROMPT, SPEECH_SYSTEM_PROMPT, TASK_SYSTEM_PROMPT } from './prompt.js';
 import type { TaskAttachment } from './TaskFiles.js';
 
 const API = 'https://openrouter.ai/api/v1';
@@ -24,10 +24,16 @@ const SESSION_IDLE_MS = 30 * 60_000;
 
 type FetchLike = typeof fetch;
 interface Message { role: 'user' | 'assistant'; content: string }
+interface ProposedPlan {
+  offer: AssistantPlanOffer;
+  transcript: string;
+}
 interface Session {
   history: Message[];
   lastUsed: number;
-  proposedPlan?: AssistantPlan;
+  proposedPlan?: ProposedPlan;
+  revision: number;
+  turning?: boolean;
   misses: number;
   /** "speech": one audio-in/audio-out model. "pipeline": speech-to-text → chat → text-to-speech. */
   mode: 'speech' | 'pipeline';
@@ -66,7 +72,7 @@ export function wrapPcm16AsWav(pcm: Buffer, sampleRate = PCM_SAMPLE_RATE): Buffe
  * Read a streamed speech reply: server-sent events whose deltas carry base64
  * PCM audio and the transcript of what is being said.
  */
-export async function readAudioStream(response: Response): Promise<{ transcript: string; pcm: Buffer }> {
+export async function readAudioStream(response: Response): Promise<{ transcript: string; pcm: Buffer; audioTranscript?: string }> {
   if (!response.body) throw new Error('The voice service sent an empty reply.');
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -115,7 +121,7 @@ export async function readAudioStream(response: Response): Promise<{ transcript:
   if (!done && buffer) handle(buffer.trimEnd());
   if (done) await reader.cancel().catch(() => {});
   if (pendingBase64) audio.push(Buffer.from(pendingBase64, 'base64'));
-  return { transcript: transcript || text, pcm: Buffer.concat(audio) };
+  return { transcript: transcript || text, pcm: Buffer.concat(audio), ...(transcript && { audioTranscript: transcript }) };
 }
 
 const AUDIO_FORMATS: Array<[RegExp, string]> = [
@@ -126,7 +132,11 @@ const AUDIO_FORMATS: Array<[RegExp, string]> = [
 ];
 
 /** Validated input for one turn. Everything from the renderer passes through here. */
-export interface TurnInput { sessionId?: string; audio?: { data: Buffer; format: string }; text?: string }
+export interface TurnInput { sessionId?: string; shownPlanId?: string; audio?: { data: Buffer; format: string }; text?: string }
+
+export function isAssistantId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value);
+}
 
 /**
  * Validate a renderer-supplied turn request. Throws a readable error on
@@ -138,8 +148,12 @@ export function parseTurnRequest(request: unknown): TurnInput {
   const input: TurnInput = {};
 
   if (req.sessionId !== undefined) {
-    if (typeof req.sessionId !== 'string' || !/^[0-9a-f-]{36}$/.test(req.sessionId)) throw new Error('Invalid voice session.');
+    if (!isAssistantId(req.sessionId)) throw new Error('Invalid voice session.');
     input.sessionId = req.sessionId;
+  }
+  if (req.shownPlanId !== undefined) {
+    if (!input.sessionId || !isAssistantId(req.shownPlanId)) throw new Error('Invalid plan.');
+    input.shownPlanId = req.shownPlanId;
   }
   if (req.audio !== undefined) {
     if (!(req.audio instanceof Uint8Array)) throw new Error('Invalid recording.');
@@ -163,7 +177,35 @@ export function parseTurnRequest(request: unknown): TurnInput {
 function cleanText(value: unknown, max: number): string {
   if (typeof value !== 'string') return '';
   // Strip control characters and markdown emphasis; the text is shown and spoken.
+  // eslint-disable-next-line no-control-regex
   return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/[*_`#]+/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function transcriptOf(history: Message[]): string {
+  return history.map((message) => `${message.role === 'user' ? 'Person' : 'Assistant'}: ${message.content}`).join('\n');
+}
+
+function samePlan(a: AssistantPlan, b: AssistantPlan): boolean {
+  return a.title === b.title && a.summary === b.summary && a.route === b.route && a.searchQuery === b.searchQuery && a.needsFiles === b.needsFiles
+    && a.steps.length === b.steps.length && a.steps.every((step, index) => step === b.steps[index]);
+}
+
+function shownPlanMessage(plan: ProposedPlan | undefined): Message[] {
+  if (!plan) return [];
+  const { title, summary, route, steps, needsFiles, searchQuery } = plan.offer;
+  return [{
+    role: 'assistant',
+    content: `Plan shown on an earlier turn: ${JSON.stringify({ title, summary, route, steps, needsFiles, searchQuery })}\nIf the person clearly agreed to this exact plan in the latest turn, copy it verbatim with "confirmed": true. If they changed any detail, propose the revised plan for approval.`,
+  }];
+}
+
+function shortDecision(heard: string): { accepted: boolean; language?: AppLanguage } | undefined {
+  const answer = heard.trim().toLowerCase().replace(/\s+/gu, ' ').replace(/^[¿¡]+|[.!?。！？]+$/gu, '').trim();
+  if (/^(ja|jawohl|ja,? bitte)$/.test(answer)) return { accepted: true, language: 'de' };
+  if (/^(nein|nö|nee|nein,? danke)$/.test(answer)) return { accepted: false, language: 'de' };
+  if (/^(yes|yeah|yep|yes,? please|go ahead)$/.test(answer)) return { accepted: true, language: 'en' };
+  if (/^(no|nope|no,? thanks)$/.test(answer)) return { accepted: false, language: 'en' };
+  return undefined;
 }
 
 const ROUTES: AssistantRoute[] = ['tool', 'assistant', 'build', 'unsupported'];
@@ -214,6 +256,8 @@ function parsePlan(value: unknown): AssistantPlan | undefined {
   if (!route || !summary) return undefined;
 
   const plan: AssistantPlan = { summary, route, steps, needsFiles: p.needsFiles === true };
+  const title = cleanText(p.title, 64);
+  if (title) plan.title = title;
   if (route === 'tool') {
     const searchQuery = cleanText(p.searchQuery, 120);
     plan.searchQuery = searchQuery || summary.slice(0, 120);
@@ -277,9 +321,8 @@ export class VoiceAssistant {
       // A new conversation replaces any earlier one.
       this.sessions.clear();
       const sessionId = randomUUID();
-      const greeting = greetingFor(this.language());
-      this.sessions.set(sessionId, { history: [{ role: 'assistant', content: greeting }], lastUsed: this.now(), misses: 0, mode: 'speech' });
-      return { ok: true, sessionId, say: greeting, speech: await this.greet(greeting) };
+      this.sessions.set(sessionId, { history: [], lastUsed: this.now(), revision: 0, misses: 0, mode: 'speech' });
+      return { ok: true, sessionId };
     }
 
     const session = this.sessions.get(input.sessionId);
@@ -288,10 +331,24 @@ export class VoiceAssistant {
     if (session.history.length >= MAX_TURNS * 2) {
       return { ok: false, error: 'This conversation got very long. Start a new one.' };
     }
+    if (session.turning) return { ok: false, error: 'The assistant is still answering. Please try again.' };
+    const revision = ++session.revision;
+    if (session.analysis) session.proposedPlan = undefined;
+    const shownPlan = session.proposedPlan?.offer.id === input.shownPlanId ? session.proposedPlan : undefined;
+    session.latest = undefined;
+    session.analysis = undefined;
+    session.turning = true;
+    try {
+      return await this.respond(input, input.sessionId, session, revision, shownPlan);
+    } finally {
+      session.turning = false;
+    }
+  }
 
-    if (input.audio && session.mode === 'speech' && SPEECH_INPUT_FORMATS.has(input.audio.format)) {
+  private async respond(input: TurnInput, sessionId: string, session: Session, revision: number, shownPlan: ProposedPlan | undefined): Promise<AssistantTurnResponse> {
+    if (!shownPlan && input.audio && session.mode === 'speech' && SPEECH_INPUT_FORMATS.has(input.audio.format)) {
       try {
-        return await this.converse(input.sessionId, session, input.audio);
+        return await this.converse(sessionId, session, input.audio, revision);
       } catch (error) {
         // A bad key or empty balance will not improve by switching approach.
         if (error instanceof Error && /key was rejected|credits have run out/.test(error.message)) throw error;
@@ -302,40 +359,51 @@ export class VoiceAssistant {
 
     // Make sure the previous spoken turn is in the history before continuing.
     await session.pending;
-    session.analysis = undefined;
     const heard = input.audio ? await this.transcribe(input.audio.data, input.audio.format) : (input.text ?? '');
     let said = heard;
     if (!heard) {
       // Error ladder: stay quiet on a single miss (often just room noise),
       // re-prompt with examples on the second, offer typing on the fourth.
       session.misses += 1;
-      if (session.misses !== 2 && session.misses !== 4) return { ok: true, sessionId: input.sessionId, heard: '' };
+      if (session.misses !== 2 && session.misses !== 4) {
+        const plan = session.proposedPlan?.offer;
+        return { ok: true, sessionId, heard: '', ...(plan && { plan }) };
+      }
       said = session.misses === 2 ? NOTHING_HEARD : NOTHING_HEARD_AGAIN;
     } else {
       session.misses = 0;
     }
 
-    const history: Message[] = [...session.history, { role: 'user', content: said }];
-    let reply = parseAssistantReply(await this.think(history));
-    // One retry when the model's answer could not be used at all.
-    if (!reply.say) reply = parseAssistantReply(await this.think(history));
-    if (!reply.say) return { ok: false, sessionId: input.sessionId, heard, error: 'I lost my train of thought. Could you say that again?' };
+    const person: Message = { role: 'user', content: said };
+    const history = [...session.history, person];
+    const messages = [...session.history, ...shownPlanMessage(shownPlan), person];
+    const decision = shownPlan && shortDecision(heard);
+    const reply = decision
+      ? {
+          say: decisionReplyFor(decision.language ?? this.language(), decision.accepted),
+          plan: decision.accepted ? shownPlan?.offer : undefined,
+          confirmed: decision.accepted,
+        }
+      : await this.replyTo(messages);
+    if (!reply.say) return { ok: false, sessionId, heard, error: 'I lost my train of thought. Could you say that again?' };
 
+    const speech = await this.speakSafely(reply.say);
+    if (this.sessions.get(sessionId) !== session) return { ok: false, error: 'That conversation has ended. Start a new one.' };
     session.history = [...history, { role: 'assistant', content: reply.say }];
-    // A confirmation only counts for a plan the person was shown on an
-    // earlier turn; the model cannot propose and confirm in one step.
-    const confirmed = reply.confirmed === true && !!reply.plan && !!session.proposedPlan;
-    if (reply.plan) session.proposedPlan = reply.plan;
-    session.latest = { plan: reply.plan, confirmed: confirmed || undefined };
-    return {
-      ok: true,
-      sessionId: input.sessionId,
-      heard,
-      say: reply.say,
-      plan: reply.plan,
-      confirmed: confirmed || undefined,
-      speech: await this.speakSafely(reply.say),
-    };
+    session.latest = heard ? this.acceptPlan(session, shownPlan, reply, heard) : { heard, plan: session.proposedPlan?.offer };
+    return { ok: true, sessionId, say: reply.say, speech, ...session.latest };
+  }
+
+  private acceptPlan(session: Session, shown: ProposedPlan | undefined, reply: { plan?: AssistantPlan; confirmed?: boolean }, heard: string): AssistantPlanResponse {
+    const confirmed = !!reply.plan && !!shown && !!reply.confirmed && samePlan(shown.offer, reply.plan);
+    if (confirmed) {
+      session.proposedPlan = shown;
+    } else {
+      session.proposedPlan = reply.plan
+        ? { offer: { ...reply.plan, id: randomUUID() }, transcript: transcriptOf(session.history) }
+        : undefined;
+    }
+    return { heard, plan: session.proposedPlan?.offer, confirmed: confirmed || undefined };
   }
 
   /**
@@ -344,18 +412,8 @@ export class VoiceAssistant {
    * main-owned history, never from the renderer. Returns raw model output:
    * the caller must pass it through prepareCreationPage before keeping it.
    */
-  async build(sessionId: string): Promise<{ title: string; raw: string }> {
-    const session = this.sessions.get(sessionId);
-    if (!session) throw new Error('That conversation has ended. Start a new one.');
-    await session.pending;
-    if (session.analysis) await session.analysis;
-    const plan = session.proposedPlan;
-    if (!plan || plan.route !== 'build') throw new Error('There is nothing to make yet.');
-    session.lastUsed = this.now();
-
-    const transcript = session.history
-      .map((message) => `${message.role === 'user' ? 'Person' : 'Assistant'}: ${message.content}`)
-      .join('\n');
+  async build(action: AssistantPlanAction, signal?: AbortSignal): Promise<{ title: string; raw: string }> {
+    const { offer: plan, transcript } = this.requirePlan(action, 'build');
     const response = await this.post('/chat/completions', {
       model: this.options.chatModel,
       max_tokens: BUILD_MAX_TOKENS,
@@ -363,24 +421,27 @@ export class VoiceAssistant {
         { role: 'system', content: withLanguage(BUILD_SYSTEM_PROMPT, this.language()) },
         { role: 'user', content: `CONVERSATION\n${transcript}\n\nAGREED PLAN\n${plan.summary}\n${plan.steps.map((step) => `- ${step}`).join('\n')}` },
       ],
-    }, BUILD_TIMEOUT_MS);
+    }, BUILD_TIMEOUT_MS, signal);
     const result = await response.json() as { choices?: Array<{ message?: { content?: unknown } }> };
+    signal?.throwIfAborted();
+    this.requirePlan(action, 'build');
     const content = result.choices?.[0]?.message?.content;
     if (typeof content !== 'string' || !content.trim()) throw new Error('Nothing was made. Please try again.');
-    return { title: plan.summary, raw: content };
+    return { title: plan.title || plan.summary, raw: content };
   }
 
-  /**
-   * The agreed "assistant" plan of a conversation, once any spoken turn has
-   * been worked out. Throws when the conversation has no such plan.
-   */
-  async taskPlan(sessionId: string): Promise<AssistantPlan> {
-    const session = this.sessions.get(sessionId);
+  requirePlan(action: AssistantPlanAction, route: 'build' | 'assistant'): ProposedPlan {
+    this.dropIdleSessions();
+    const session = this.sessions.get(action.sessionId);
     if (!session) throw new Error('That conversation has ended. Start a new one.');
-    await session.pending;
-    if (session.analysis) await session.analysis;
     const plan = session.proposedPlan;
-    if (!plan || plan.route !== 'assistant') throw new Error('There is nothing to do yet.');
+    if (!plan || plan.offer.route !== route) {
+      throw new Error(route === 'build' ? 'There is nothing to make yet.' : 'There is nothing to do yet.');
+    }
+    if (session.turning || session.analysis || plan.offer.id !== action.planId) {
+      throw new Error('That plan has changed. Check the latest plan and try again.');
+    }
+    session.lastUsed = this.now();
     return plan;
   }
 
@@ -390,14 +451,8 @@ export class VoiceAssistant {
    * files are the ones the person picked in CLUI's own dialog. Returns the
    * model's answer as text, bounded in length.
    */
-  async carryOut(sessionId: string, files: TaskAttachment[]): Promise<{ title: string; answer: string }> {
-    const plan = await this.taskPlan(sessionId);
-    const session = this.sessions.get(sessionId)!;
-    session.lastUsed = this.now();
-
-    const transcript = session.history
-      .map((message) => `${message.role === 'user' ? 'Person' : 'Assistant'}: ${message.content}`)
-      .join('\n');
+  async carryOut(action: AssistantPlanAction, files: TaskAttachment[], signal?: AbortSignal): Promise<{ title: string; answer: string }> {
+    const { offer: plan, transcript } = this.requirePlan(action, 'assistant');
     const intro = `CONVERSATION\n${transcript}\n\nAGREED PLAN\n${plan.summary}\n${plan.steps.map((step) => `- ${step}`).join('\n')}`
       + (files.length > 0 ? `\n\nFILES THE PERSON CHOSE: ${files.map((file) => file.name).join(', ')}` : '');
     const parts: unknown[] = [{ type: 'text', text: intro }];
@@ -419,21 +474,25 @@ export class VoiceAssistant {
         { role: 'system', content: withLanguage(TASK_SYSTEM_PROMPT, this.language()) },
         { role: 'user', content: parts },
       ],
-    }, TASK_TIMEOUT_MS);
+    }, TASK_TIMEOUT_MS, signal);
     const result = await response.json() as { choices?: Array<{ message?: { content?: unknown } }> };
+    signal?.throwIfAborted();
+    this.requirePlan(action, 'assistant');
     const content = result.choices?.[0]?.message?.content;
     if (typeof content !== 'string' || !content.trim()) throw new Error('Nothing came back. Please try again.');
     // eslint-disable-next-line no-control-regex
     const answer = content.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, MAX_TASK_ANSWER_CHARS);
-    return { title: plan.summary, answer };
+    return { title: plan.title || plan.summary, answer };
   }
 
   /** The plan for the latest turn; waits for the analysis in speech mode. */
-  async plan(sessionId: string): Promise<AssistantPlanResponse> {
+  async plan(sessionId: string, revision?: number): Promise<AssistantPlanResponse> {
     const session = this.sessions.get(sessionId);
-    if (!session) return {};
-    if (session.analysis) return session.analysis;
-    return session.latest ?? {};
+    if (!session || (revision !== undefined && revision !== session.revision)) return {};
+    const expected = session.revision;
+    const result = session.analysis ? await session.analysis : session.latest;
+    if (this.sessions.get(sessionId) !== session || session.revision !== expected) return {};
+    return result ?? {};
   }
 
   /**
@@ -441,7 +500,7 @@ export class VoiceAssistant {
    * transcript of the person's side and the plan are worked out afterwards,
    * while the reply is already playing.
    */
-  private async converse(sessionId: string, session: Session, audio: { data: Buffer; format: string }): Promise<AssistantTurnResponse> {
+  private async converse(sessionId: string, session: Session, audio: { data: Buffer; format: string }, revision: number): Promise<AssistantTurnResponse> {
     await session.pending;
     const response = await this.post('/chat/completions', {
       model: VOICE_MODELS.speechToSpeech,
@@ -454,62 +513,44 @@ export class VoiceAssistant {
         { role: 'user', content: [{ type: 'input_audio', input_audio: { data: audio.data.toString('base64'), format: audio.format } }] },
       ],
     });
-    const { transcript, pcm } = await readAudioStream(response);
+    const { transcript, pcm, audioTranscript } = await readAudioStream(response);
     const say = cleanText(transcript, MAX_SAY_CHARS);
     if (!say || pcm.length === 0) throw new Error('The voice service sent an empty reply.');
+    const speech = say === audioTranscript ? new Uint8Array(wrapPcm16AsWav(pcm)) : await this.speakSafely(say);
+    if (this.sessions.get(sessionId) !== session) return { ok: false, error: 'That conversation has ended. Start a new one.' };
 
     const personTurn: Message = { role: 'user', content: '(spoken; no transcript)' };
-    session.history = [...session.history, personTurn, { role: 'assistant', content: say }];
+    const history: Message[] = [...session.history, personTurn, { role: 'assistant', content: say }];
+    session.history = history;
     session.misses = 0;
+    let heard = '';
     session.pending = this.transcribe(audio.data, audio.format)
-      .then((text) => { if (text) personTurn.content = text; })
+      .then((text) => { if (text) { heard = text; personTurn.content = text; } })
       .catch(() => { /* the placeholder stays */ });
 
-    const hadPlan = !!session.proposedPlan;
     const analysis: Promise<AssistantPlanResponse> = session.pending
-      .then(() => this.analyse(session, hadPlan))
-      .catch(() => ({}));
+      .then(() => this.analyse(history))
+      .catch(() => ({ confirmed: false }))
+      .then((result) => {
+        if (this.sessions.get(sessionId) !== session || session.revision !== revision) return {};
+        session.analysis = undefined;
+        // Confirmation turns always use the transcribed input path.
+        const reply = this.acceptPlan(session, undefined, result, heard);
+        session.latest = reply;
+        return reply;
+      });
     session.analysis = analysis;
-    void analysis.then((result) => { if (session.analysis === analysis) session.latest = result; });
 
-    return { ok: true, sessionId, say, speech: new Uint8Array(wrapPcm16AsWav(pcm)) };
+    return { ok: true, sessionId, say, analysisTurn: revision, speech };
   }
 
   /** Read the plan out of the conversation so far (speech mode). */
-  private async analyse(session: Session, hadPlan: boolean): Promise<AssistantPlanResponse> {
-    const transcript = session.history
-      .map((message) => `${message.role === 'user' ? 'Person' : 'Assistant'}: ${message.content}`)
-      .join('\n');
+  private async analyse(history: Message[]): Promise<ReturnType<typeof parsePlanAnalysis>> {
     const raw = await this.complete([
       { role: 'system', content: withLanguage(PLAN_EXTRACTION_PROMPT, this.language()) },
-      { role: 'user', content: transcript },
+      { role: 'user', content: transcriptOf(history) },
     ]);
-    const result = parsePlanAnalysis(raw);
-    // As in text mode, a "yes" only counts for a plan shown on an earlier turn.
-    const confirmed = result.confirmed && hadPlan;
-    if (result.plan) session.proposedPlan = result.plan;
-    return { plan: result.plan, confirmed: confirmed || undefined };
-  }
-
-  /** The greeting in the speech model's voice, falling back to plain text-to-speech. */
-  private async greet(greeting: string): Promise<Uint8Array | undefined> {
-    try {
-      const response = await this.post('/chat/completions', {
-        model: VOICE_MODELS.speechToSpeech,
-        modalities: ['text', 'audio'],
-        audio: { voice: VOICE_MODELS.speechVoice, format: 'pcm16' },
-        stream: true,
-        messages: [
-          { role: 'system', content: 'Read the user\'s text aloud exactly as written, in a warm, calm voice. Say nothing else.' },
-          { role: 'user', content: greeting },
-        ],
-      });
-      const { pcm } = await readAudioStream(response);
-      if (pcm.length > 0) return new Uint8Array(wrapPcm16AsWav(pcm));
-    } catch {
-      // Fall through to text-to-speech.
-    }
-    return this.speakSafely(greeting);
+    return parsePlanAnalysis(raw);
   }
 
   private dropIdleSessions(): void {
@@ -519,24 +560,27 @@ export class VoiceAssistant {
   }
 
   /** POST with one retry for transient failures (network, timeout, rate limit, server error). */
-  private async post(path: string, body: unknown, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Response> {
+  private async post(path: string, body: unknown, timeoutMs = REQUEST_TIMEOUT_MS, signal?: AbortSignal): Promise<Response> {
     try {
-      return await this.postOnce(path, body, timeoutMs);
+      return await this.postOnce(path, body, timeoutMs, signal);
     } catch (error) {
+      signal?.throwIfAborted();
       if (!(error instanceof TransientError)) throw error;
       try {
-        return await this.postOnce(path, body, timeoutMs);
+        return await this.postOnce(path, body, timeoutMs, signal);
       } catch (retryError) {
         throw retryError instanceof TransientError ? new Error(retryError.message) : retryError;
       }
     }
   }
 
-  private async postOnce(path: string, body: unknown, timeoutMs: number): Promise<Response> {
+  private async postOnce(path: string, body: unknown, timeoutMs: number, signal?: AbortSignal): Promise<Response> {
+    signal?.throwIfAborted();
     let response: Response;
     try {
-      response = await this.request(path, body, timeoutMs);
+      response = await this.request(path, body, timeoutMs, signal);
     } catch {
+      signal?.throwIfAborted();
       throw new TransientError('Could not reach the voice service. Check your internet connection.');
     }
     if (response.status === 429 || response.status >= 500) {
@@ -548,7 +592,8 @@ export class VoiceAssistant {
     return this.checked(response);
   }
 
-  private async request(path: string, body: unknown, timeoutMs: number): Promise<Response> {
+  private async request(path: string, body: unknown, timeoutMs: number, signal?: AbortSignal): Promise<Response> {
+    const timeout = AbortSignal.timeout(timeoutMs);
     return this.fetcher(`${API}${path}`, {
       method: 'POST',
       headers: {
@@ -557,7 +602,7 @@ export class VoiceAssistant {
         'X-Title': 'CLUI',
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
   }
 
@@ -580,6 +625,11 @@ export class VoiceAssistant {
     });
     const result = await response.json() as { text?: unknown };
     return cleanText(result.text, MAX_TEXT_CHARS * 4);
+  }
+
+  private async replyTo(messages: Message[]): Promise<ReturnType<typeof parseAssistantReply>> {
+    const reply = parseAssistantReply(await this.think(messages));
+    return reply.say ? reply : parseAssistantReply(await this.think(messages));
   }
 
   private think(history: Message[]): Promise<string> {

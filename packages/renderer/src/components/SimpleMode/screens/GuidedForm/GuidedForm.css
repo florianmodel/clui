@@ -7,7 +7,7 @@
 .gf-actions { display: flex; flex-direction: column; gap: 10px; padding-top: 4px; }
 .gf-primary-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .gf-reason { font-size: var(--fs-sm); color: var(--text-muted); }
-.gf-saved { font-size: var(--fs-xs); color: var(--text-faint); }
+.gf-saved { font-size: var(--fs-sm); color: var(--text-muted); overflow-wrap: anywhere; }
 .gf-run { display: flex; flex-direction: column; gap: 16px; align-items: stretch; }
 .gf-run-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .gf-fix { display: flex; flex-direction: column; gap: 6px; }
@@ -41,3 +41,7 @@
 .gf-details__body { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--border); }
 .gf-details__cmd { margin: 0; font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-muted); }
 .gf-details__line { font-size: var(--fs-xs); color: var(--text-faint); overflow-wrap: anywhere; }
+
+.gf-partial { list-style: none; margin: 0; padding: 0; }
+.gf-partial li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; }
+.gf-partial li > span { min-width: 0; overflow-wrap: anywhere; }

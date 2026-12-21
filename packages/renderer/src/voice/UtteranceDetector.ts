@@ -42,6 +42,15 @@ export class UtteranceDetector {
     return this.speechStart !== null;
   }
 
+  get startedAt(): number | null {
+    return this.speechStart;
+  }
+
+  /** Includes possible speech whose onset is still being confirmed. */
+  get detectingSpeech(): boolean {
+    return this.loudSince !== null;
+  }
+
   reset(): void {
     this.loudSince = null;
     this.speechStart = null;
@@ -49,9 +58,9 @@ export class UtteranceDetector {
   }
 
   /** Treat speech as already under way (used when the person interrupts the assistant). */
-  beginSpeech(now: number): void {
-    this.loudSince = now;
-    this.speechStart = now;
+  beginSpeech(now: number, onset = now): void {
+    this.loudSince = onset;
+    this.speechStart = onset;
     this.lastLoud = now;
   }
 

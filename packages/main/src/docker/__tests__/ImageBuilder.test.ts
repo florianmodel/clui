@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -209,4 +209,25 @@ describe('ImageBuilder.generateDockerfile', () => {
       expect(df).toContain('make');
     });
   });
+});
+
+it('uses the candidate tag and leaves repository files intact when generating a Dockerfile', async () => {
+  const tmpDir = createTempDir();
+  try {
+    const builder = new ImageBuilder();
+    const dockerBuild = vi.spyOn(builder as unknown as {
+      dockerBuild: (tag: string, filePath: string, context: string) => Promise<void>;
+    }, 'dockerBuild').mockImplementation(async (_tag, filePath) => {
+      expect(fs.readFileSync(filePath, 'utf8')).toContain('FROM ubuntu:24.04');
+    });
+    writeFile(tmpDir, '.gui-bridge.Dockerfile', 'repository data');
+    const tag = 'gui-bridge-owner--tool:candidate';
+
+    await expect(builder.buildForProject('owner--tool', tmpDir, makeStack(), () => {}, tag)).resolves.toBe(tag);
+    expect(dockerBuild).toHaveBeenCalledWith(tag, expect.any(String), tmpDir, expect.any(Function), undefined);
+    expect(fs.readdirSync(tmpDir)).toEqual(['.gui-bridge.Dockerfile']);
+    expect(fs.readFileSync(path.join(tmpDir, '.gui-bridge.Dockerfile'), 'utf8')).toBe('repository data');
+  } finally {
+    removeTempDir(tmpDir);
+  }
 });
