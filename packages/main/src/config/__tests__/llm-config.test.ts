@@ -31,6 +31,13 @@ describe('hasLLMKey', () => {
 });
 
 describe('sanitizeConfigUpdate', () => {
+  it('accepts only explicit boolean automatic repair preferences', () => {
+    expect(sanitizeConfigUpdate({ autoRepair: true }).autoRepair).toBe(true);
+    expect(sanitizeConfigUpdate({ autoRepair: false }).autoRepair).toBe(false);
+    expect(sanitizeConfigUpdate({ autoRepair: 'true' as never })).toEqual({});
+    expect(sanitizeConfigUpdate({})).toEqual({});
+  });
+
   it('accepts well-formed model slugs and trims them', () => {
     expect(sanitizeConfigUpdate({ openrouterModel: ' anthropic/claude-haiku-4.5 ' }).openrouterModel).toBe('anthropic/claude-haiku-4.5');
     expect(sanitizeConfigUpdate({ openrouterModel: 'meta-llama/llama-3.3-70b-instruct:free' }).openrouterModel).toBe('meta-llama/llama-3.3-70b-instruct:free');

@@ -1,4 +1,5 @@
 import type { Step } from '@gui-bridge/shared';
+import { t } from '../../../../i18n/index.js';
 
 /** How a bounded number step is shown. Only well-typed fields are trusted. */
 export interface RangeView {
@@ -74,8 +75,8 @@ export const PERCENT_SLIDER_STEP = PERCENT_STEP;
 export function numberProblem(value: unknown, step: Step): string | null {
   if (value === undefined || value === null || String(value).trim() === '') return null;
   const n = Number(String(value).trim().replace(',', '.'));
-  if (!Number.isFinite(n)) return 'Enter a number, like 10.';
-  if (typeof step.min === 'number' && n < step.min) return `Use ${step.min} or more.`;
-  if (typeof step.max === 'number' && n > step.max) return `Use ${step.max} or less.`;
+  if (!Number.isFinite(n)) return t('jobs.number.notNumber');
+  if (typeof step.min === 'number' && n < step.min) return t('jobs.number.min', { min: step.min });
+  if (typeof step.max === 'number' && n > step.max) return t('jobs.number.max', { max: step.max });
   return null;
 }

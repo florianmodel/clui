@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { VoiceAssistant, parseAssistantReply, parsePlanAnalysis, parseTurnRequest, readAudioStream, wrapPcm16AsWav, MAX_AUDIO_BYTES } from '../VoiceAssistant.js';
-import { ASSISTANT_GREETING, ASSISTANT_SYSTEM_PROMPT, PLAN_EXTRACTION_PROMPT, SPEECH_SYSTEM_PROMPT } from '../prompt.js';
+import { withLanguage, ASSISTANT_SYSTEM_PROMPT, PLAN_EXTRACTION_PROMPT, SPEECH_SYSTEM_PROMPT } from '../prompt.js';
 import { isMicrophoneRequestFromApp } from '../../ipc/security.js';
 
 const SESSION = '123e4567-e89b-42d3-a456-426614174000';
@@ -13,6 +13,7 @@ describe('parseTurnRequest (renderer input)', () => {
     expect(audio.audio?.data).toEqual(Buffer.from([1, 2, 3]));
     expect(parseTurnRequest({ sessionId: SESSION, audio: new Uint8Array([1]), mimeType: 'audio/mp4' }).audio?.format).toBe('m4a');
     expect(parseTurnRequest({ sessionId: SESSION, text: '  hello  ' }).text).toBe('hello');
+    expect(parseTurnRequest({ sessionId: SESSION, shownPlanId: SESSION, text: 'yes' }).shownPlanId).toBe(SESSION);
   });
 
   it.each([
@@ -21,6 +22,8 @@ describe('parseTurnRequest (renderer input)', () => {
     [[], /Invalid voice request/],
     [{ sessionId: '../../etc/passwd' }, /Invalid voice session/],
     [{ sessionId: 42 }, /Invalid voice session/],
+    [{ shownPlanId: SESSION }, /Invalid plan/],
+    [{ sessionId: SESSION, shownPlanId: '-'.repeat(36) }, /Invalid plan/],
     [{ sessionId: SESSION, audio: 'base64', mimeType: 'audio/webm' }, /Invalid recording/],
     [{ sessionId: SESSION, audio: [1, 2, 3], mimeType: 'audio/webm' }, /Invalid recording/],
     [{ sessionId: SESSION, audio: new Uint8Array(0), mimeType: 'audio/webm' }, /empty/],
@@ -125,13 +128,13 @@ function fakeOpenRouter(replies: string[], options: { heard?: string; failSpeech
 const PLAN = '{"summary":"Make it smaller","route":"tool","steps":["Pick it","Shrink it"],"searchQuery":"compress a video","needsFiles":true}';
 
 describe('VoiceAssistant', () => {
-  it('greets, then transcribes, thinks and speaks with the key kept in the Authorization header', async () => {
+  it('starts silently, then transcribes, thinks and speaks with the key kept in the Authorization header', async () => {
     const { fetcher, calls } = fakeOpenRouter(['{"say":"Who is it for?","plan":null}']);
     const assistant = new VoiceAssistant({ apiKey: 'sk-or-test', chatModel: 'vendor/model', fetcher });
 
     const hello = await assistant.turn({});
-    expect(hello).toMatchObject({ ok: true, say: ASSISTANT_GREETING });
-    expect(hello.speech).toBeInstanceOf(Uint8Array);
+    expect(hello).toEqual({ ok: true, sessionId: expect.any(String) });
+    expect(calls).toHaveLength(0);
 
     const reply = await assistant.turn({ sessionId: hello.sessionId, audio: { data: Buffer.from('abc'), format: 'webm' } });
     expect(reply).toMatchObject({ ok: true, heard: 'make my video smaller', say: 'Who is it for?' });
@@ -143,9 +146,8 @@ describe('VoiceAssistant', () => {
     const chat = calls.find((c) => c.path === '/chat/completions' && !c.body.stream)!;
     expect(chat.body.model).toBe('vendor/model');
     const messages = chat.body.messages as Array<{ role: string; content: string }>;
-    expect(messages[0]).toEqual({ role: 'system', content: ASSISTANT_SYSTEM_PROMPT });
+    expect(messages[0]).toEqual({ role: 'system', content: withLanguage(ASSISTANT_SYSTEM_PROMPT, 'en') });
     expect(messages.slice(1)).toEqual([
-      { role: 'assistant', content: ASSISTANT_GREETING },
       { role: 'user', content: 'make my video smaller' },
     ]);
     expect(calls.every((c) => c.auth === 'Bearer sk-or-test')).toBe(true);
@@ -162,8 +164,25 @@ describe('VoiceAssistant', () => {
     const proposed = await assistant.turn({ sessionId, text: 'shrink my video' });
     expect(proposed.plan?.route).toBe('tool');
     expect(proposed.confirmed).toBeUndefined();
-    const agreed = await assistant.turn({ sessionId, text: 'yes' });
+    const agreed = await assistant.turn({ sessionId, shownPlanId: proposed.plan?.id, text: 'yes' });
     expect(agreed.confirmed).toBe(true);
+    expect(agreed.plan?.id).toBe(proposed.plan?.id);
+  });
+
+  it('requires a new approval when the model changes a plan, even if it reports confirmation', async () => {
+    const build = { summary: 'Make a page', route: 'build', steps: ['Draw a shape'], needsFiles: false };
+    const revised = { ...build, steps: ['Share a link'] };
+    const reply = (plan: unknown) => JSON.stringify({ say: 'Should I proceed?', plan, confirmed: true });
+    const { fetcher } = fakeOpenRouter([reply(build), reply(revised), reply(revised)]);
+    const assistant = new VoiceAssistant({ apiKey: 'k', chatModel: 'v/m', fetcher });
+    const { sessionId } = await assistant.turn({});
+    const first = await assistant.turn({ sessionId, text: 'Make a page' });
+    const second = await assistant.turn({ sessionId, shownPlanId: first.plan?.id, text: 'Yes, and share a link' });
+    expect(second.plan?.id).not.toBe(first.plan?.id);
+    expect(second.confirmed).toBeUndefined();
+    await expect(assistant.build({ sessionId: sessionId!, planId: first.plan!.id })).rejects.toThrow(/plan has changed/);
+    const third = await assistant.turn({ sessionId, text: 'Yes' });
+    expect(third.confirmed).toBeUndefined();
   });
 
   it('keeps listening when nothing was heard, without calling the chat model', async () => {
@@ -339,11 +358,10 @@ describe('VoiceAssistant speech mode', () => {
   const speaking = (transcript: string) => () => sse([audioDelta(Buffer.from([1, 2, 3, 4]).toString('base64'), transcript)]);
 
   it('answers a recording with one speech call, then fills in the transcript and plan afterwards', async () => {
-    const replies = ['Hi there.', 'A smaller video, got it. Shall I go ahead?'];
-    const { fetcher, calls } = fakeOpenRouter([`{"plan": ${PLAN}, "confirmed": false}`], { speech: () => speaking(replies.shift()!)() });
+    const { fetcher, calls } = fakeOpenRouter([`{"plan": ${PLAN}, "confirmed": false}`], { speech: speaking('A smaller video, got it. Shall I go ahead?') });
     const assistant = new VoiceAssistant({ apiKey: 'sk-or-test', chatModel: 'vendor/model', fetcher });
     const { sessionId, speech } = await assistant.turn({});
-    expect(Buffer.from(speech!).toString('ascii', 0, 4)).toBe('RIFF');
+    expect(speech).toBeUndefined();
 
     const before = calls.length;
     const reply = await assistant.turn({ sessionId, audio: WAV });
@@ -355,31 +373,89 @@ describe('VoiceAssistant speech mode', () => {
     expect(speechCall.path).toBe('/chat/completions');
     expect(speechCall.body).toMatchObject({ model: 'openai/gpt-audio-mini', modalities: ['text', 'audio'], audio: { voice: 'alloy', format: 'pcm16' }, stream: true });
     const messages = speechCall.body.messages as Array<{ role: string; content: unknown }>;
-    expect(messages[0]).toEqual({ role: 'system', content: SPEECH_SYSTEM_PROMPT });
+    expect(messages[0]).toEqual({ role: 'system', content: withLanguage(SPEECH_SYSTEM_PROMPT, 'en') });
     expect(messages.at(-1)).toEqual({ role: 'user', content: [{ type: 'input_audio', input_audio: { data: WAV.data.toString('base64'), format: 'wav' } }] });
 
     const plan = await assistant.plan(sessionId!);
     expect(plan.plan?.route).toBe('tool');
     expect(plan.confirmed).toBeUndefined();
-    const extraction = calls.find((c) => (c.body.messages as Array<{ content: unknown }> | undefined)?.[0]?.content === PLAN_EXTRACTION_PROMPT)!;
+    expect(plan.heard).toBe('make my video smaller');
+    const extraction = calls.find((c) => (c.body.messages as Array<{ content: unknown }> | undefined)?.[0]?.content === withLanguage(PLAN_EXTRACTION_PROMPT, 'en'))!;
     expect(extraction.body.model).toBe('vendor/model');
     expect((extraction.body.messages as Array<{ content: string }>)[1].content).toBe(
-      `Assistant: ${ASSISTANT_GREETING}\nPerson: make my video smaller\nAssistant: A smaller video, got it. Shall I go ahead?`,
+      `Person: make my video smaller\nAssistant: A smaller video, got it. Shall I go ahead?`,
     );
     expect(JSON.stringify(reply) + JSON.stringify(plan)).not.toContain('sk-or-test');
   });
 
-  it('counts a spoken yes only for a plan proposed on an earlier turn', async () => {
-    const { fetcher } = fakeOpenRouter(
-      [`{"plan": ${PLAN}, "confirmed": true}`, `{"plan": ${PLAN}, "confirmed": true}`],
-      { speech: speaking('Okay.') },
+  it.each([['Ja!', true], ['Nein.', false]])('handles spoken %s for the plan shown on an earlier turn', async (heard, accepted) => {
+    const { fetcher, calls } = fakeOpenRouter(
+      [`{"plan": ${PLAN}, "confirmed": true}`],
+      { heard, speech: speaking('Shall I go ahead?') },
     );
     const assistant = new VoiceAssistant({ apiKey: 'k', chatModel: 'v/m', fetcher });
     const { sessionId } = await assistant.turn({});
     await assistant.turn({ sessionId, audio: WAV });
-    expect((await assistant.plan(sessionId!)).confirmed).toBeUndefined();
+    const earlier = await assistant.plan(sessionId!);
+    expect(earlier.confirmed).toBeUndefined();
+    const reply = await assistant.turn({ sessionId, shownPlanId: earlier.plan?.id, audio: WAV });
+    expect(reply.confirmed).toBe(accepted || undefined);
+    expect(reply.plan?.id).toBe(accepted ? earlier.plan?.id : undefined);
+    expect(reply.say).toMatch(/^Alles klar/);
+    expect(calls.find((call) => call.path === '/audio/speech')?.body.input).toBe(reply.say);
+  });
+
+  it.each([['Yes, please!', true], ['yes', true], ['No.', false]])('handles a brief spoken %s without another planning request', async (heard, accepted) => {
+    const { fetcher, calls } = fakeOpenRouter([JSON.stringify({ plan: JSON.parse(PLAN) })],
+      { heard, speech: speaking('Shall I go ahead?') });
+    const assistant = new VoiceAssistant({ apiKey: 'k', chatModel: 'v/m', fetcher });
+    const { sessionId } = await assistant.turn({});
     await assistant.turn({ sessionId, audio: WAV });
-    expect((await assistant.plan(sessionId!)).confirmed).toBe(true);
+    const earlier = await assistant.plan(sessionId!);
+    expect(earlier.plan).toBeDefined();
+    const before = calls.length;
+    const reply = await assistant.turn({ sessionId, shownPlanId: earlier.plan?.id, audio: WAV });
+    expect(reply.confirmed).toBe(accepted || undefined);
+    expect(reply.plan?.id).toBe(accepted ? earlier.plan?.id : undefined);
+    expect(calls.slice(before).map(c => c.path)).toEqual(['/audio/transcriptions', '/audio/speech']);
+    expect(calls.at(-1)?.body.input).toBe(reply.say);
+  });
+
+  it('synthesizes displayed wording when the streamed audio transcript was cleaned', async () => {
+    const { fetcher, calls } = fakeOpenRouter([], { speech: speaking('**Wofür** brauchst du das?') });
+    const assistant = new VoiceAssistant({ apiKey: 'k', chatModel: 'v/m', fetcher });
+    const { sessionId } = await assistant.turn({});
+    const reply = await assistant.turn({ sessionId, audio: WAV });
+    expect(reply.say).toBe('Wofür brauchst du das?');
+    expect(calls.find((call) => call.path === '/audio/speech')?.body.input).toBe(reply.say);
+    expect(reply.speech).toEqual(new Uint8Array([73, 68, 51]));
+    await assistant.plan(sessionId!);
+  });
+
+  it('discards delayed analysis after a more recent turn has proposed a different plan', async () => {
+    const fallback = fakeOpenRouter([
+      JSON.stringify({ say: 'A new plan', plan: { summary: 'Make a page', route: 'build', steps: [], needsFiles: false } }),
+    ], { speech: speaking('An old plan') });
+    let finishExtraction!: (response: Response) => void;
+    const extraction = new Promise<Response>((resolve) => { finishExtraction = resolve; });
+    let extractionStarted = false;
+    const fetcher: typeof fetch = async (url, init) => {
+      if (String(init?.body).includes('You read a conversation between a voice assistant')) {
+        extractionStarted = true;
+        return extraction;
+      }
+      return fallback.fetcher(url, init);
+    };
+    const assistant = new VoiceAssistant({ apiKey: 'k', chatModel: 'v/m', fetcher });
+    const { sessionId } = await assistant.turn({});
+    const spoken = await assistant.turn({ sessionId, audio: WAV });
+    const delayed = assistant.plan(sessionId!, spoken.analysisTurn);
+    await vi.waitFor(() => expect(extractionStarted).toBe(true));
+    const latest = await assistant.turn({ sessionId, text: 'Actually make a page' });
+    expect(latest.plan?.route).toBe('build');
+    finishExtraction(Response.json({ choices: [{ message: { content: `{"plan": ${PLAN}}` } }] }));
+    expect(await delayed).toEqual({});
+    expect((await assistant.plan(sessionId!)).plan?.id).toBe(latest.plan?.id);
   });
 
   it('falls back to transcribe-think-speak when the speech model fails, and stays there', async () => {
@@ -444,5 +520,12 @@ describe('isMicrophoneRequestFromApp', () => {
     ['notifications', audio, true],
   ] as const)('refuses %s %j (app window: %s)', (permission, details, isAppWindow) => {
     expect(isMicrophoneRequestFromApp(permission, details, isAppWindow)).toBe(false);
+  });
+});
+
+describe('VoiceAssistant language', () => {
+  it('appends the app language to the prompt and leaves no gap for a different one', async () => {
+    const { withLanguage } = await import('../prompt.js');
+    expect(withLanguage('X', 'de')).toContain('CONVERSATION LANGUAGE: German');
   });
 });

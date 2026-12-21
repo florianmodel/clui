@@ -11,9 +11,13 @@
   "scripts": {
     "dev": "node scripts/dev-app-identity.mjs && npm run build -w packages/shared && npm run build -w packages/main && concurrently -k -n renderer,electron -c cyan,yellow \"npm run dev -w packages/renderer\" \"wait-on http://localhost:5173 && NODE_ENV=development electron .\"",
     "build": "npm run build -w packages/shared && npm run build -w packages/renderer && npm run build -w packages/main",
-    "package:mac": "npm run build && electron-builder --mac",
-    "package:mac:dir": "npm run build && electron-builder --mac --dir",
+    "beta:mac": "npm run lint && npm run build && npm test -w packages/main && npm test -w packages/renderer && bash scripts/macos-beta.sh",
+    "package:mac": "npm run build && electron-builder --mac --arm64 --x64",
+    "package:mac:dir": "npm run build && electron-builder --mac --arm64 --x64 --dir",
+    "test:benchmark": "node --test scripts/benchmark.test.mjs",
+    "benchmark:electron": "node scripts/benchmark-electron.mjs",
     "package:validate": "node scripts/validate-package.mjs",
+    "package:win": "npm run build && electron-builder --win nsis --x64 --publish never",
     "package:linux": "npm run build && electron-builder --linux",
     "lint": "eslint \"packages/*/src/**/*.{ts,tsx}\"",
     "postinstall": "node scripts/dev-app-identity.mjs"
@@ -21,10 +25,11 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "concurrently": "^9.1.2",
-    "electron": "^43.1.0",
+    "electron": "^43.10.1",
     "electron-builder": "^26.15.3",
     "eslint": "^10.7.0",
     "eslint-plugin-react-hooks": "^7.1.1",
+    "playwright-core": "^1.66.1",
     "typescript-eslint": "^8.63.0",
     "wait-on": "^8.0.3"
   },
@@ -50,6 +55,23 @@
       ],
       "category": "public.app-category.developer-tools",
       "icon": "build/icon.icns"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "CLUI-Setup-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false
     },
     "linux": {
       "target": [
@@ -90,6 +112,13 @@
         ]
       }
     ],
-    "asar": true
+    "asar": true,
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "resetAdHocDarwinSignature": true
+    }
   }
 }

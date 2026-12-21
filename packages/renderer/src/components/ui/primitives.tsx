@@ -2,6 +2,7 @@ import { useEffect, useId, useRef } from 'react';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { Icon } from './Icon.js';
 import type { IconName } from './Icon.js';
+import { useT } from '../../i18n/index.js';
 
 // ── Button ────────────────────────────────────────────────────────────────
 
@@ -51,10 +52,11 @@ export function IconButton({ icon, label, size = 18, className, type = 'button',
 
 // ── Back link ─────────────────────────────────────────────────────────────
 
-export function BackButton({ onClick, label = 'Back' }: { onClick: () => void; label?: string }) {
+export function BackButton({ onClick, label }: { onClick: () => void; label?: string }) {
+  const t = useT();
   return (
     <Button variant="ghost" size="sm" icon="back" className="ui-page__back" onClick={onClick}>
-      {label}
+      {label ?? t('common.back')}
     </Button>
   );
 }
@@ -202,6 +204,7 @@ interface DialogProps {
 
 /** Modal dialog: role=dialog, Escape closes, focus is trapped and restored. */
 export function Dialog({ title, onClose, children, width }: DialogProps) {
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const onCloseRef = useRef(onClose);
@@ -237,7 +240,7 @@ export function Dialog({ title, onClose, children, width }: DialogProps) {
       <div ref={ref} className="ui-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} style={width ? { maxWidth: width } : undefined}>
         <div className="ui-dialog__header">
           <h2 id={titleId} className="ui-h3">{title}</h2>
-          <IconButton icon="close" label="Close" onClick={onClose} />
+          <IconButton icon="close" label={t('common.close')} onClick={onClose} />
         </div>
         <div className="ui-dialog__body">{children}</div>
       </div>

@@ -1,24 +1,28 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { lazy, Suspense, useState, useEffect, useCallback, useRef } from 'react';
 import type { ProjectMeta, SearchResult, UISchema, ExecLogEvent, Creation } from '@gui-bridge/shared';
 
 import { HomeScreen } from './screens/HomeScreen.js';
-import { AssistantScreen } from './screens/AssistantScreen.js';
-import { DiscoveryScreen } from './screens/DiscoveryScreen.js';
-import { InstallingScreen } from './screens/InstallingScreen.js';
-import { GuidedForm } from './screens/GuidedForm.js';
-import { ResultScreen } from './screens/ResultScreen.js';
 import { fileInputPaths } from './screens/resultSizes.js';
-import { FinderHomeScreen } from './screens/FinderHomeScreen.js';
-import { FinderFolderScreen } from './screens/FinderFolderScreen.js';
-import { FinderFileScreen } from './screens/FinderFileScreen.js';
-import { CompatibilityScreen } from './screens/CompatibilityScreen.js';
-import { WebAppScreen } from './screens/WebAppScreen.js';
-import { PageScreen } from './screens/PageScreen.js';
 import { Sidebar } from './components/Sidebar.js';
 import { SimpleSettings } from './components/SimpleSettings.js';
 import { ConnectAIDialog } from './components/ConnectAIDialog.js';
-import { thingsFromCreations, thingsFromProjects, jobTitle, needsDocker } from './things.js';
+import { testedAlternative, transferFiles } from './alternatives.js';
+import { matchCatalogJob, sampleFailure } from '@gui-bridge/shared';
+import { thingsFromCreations, thingsFromProjects, taskTitle, needsDocker } from './things.js';
 import type { Thing } from './things.js';
+import { t as tr, useT } from '../../i18n/index.js';
+
+const AssistantScreen = lazy(async () => ({ default: (await import('./screens/AssistantScreen.js')).AssistantScreen }));
+const DiscoveryScreen = lazy(async () => ({ default: (await import('./screens/DiscoveryScreen.js')).DiscoveryScreen }));
+const InstallingScreen = lazy(async () => ({ default: (await import('./screens/InstallingScreen.js')).InstallingScreen }));
+const GuidedForm = lazy(async () => ({ default: (await import('./screens/GuidedForm.js')).GuidedForm }));
+const ResultScreen = lazy(async () => ({ default: (await import('./screens/ResultScreen.js')).ResultScreen }));
+const FinderHomeScreen = lazy(async () => ({ default: (await import('./screens/FinderHomeScreen.js')).FinderHomeScreen }));
+const FinderFolderScreen = lazy(async () => ({ default: (await import('./screens/FinderFolderScreen.js')).FinderFolderScreen }));
+const FinderFileScreen = lazy(async () => ({ default: (await import('./screens/FinderFileScreen.js')).FinderFileScreen }));
+const CompatibilityScreen = lazy(async () => ({ default: (await import('./screens/CompatibilityScreen.js')).CompatibilityScreen }));
+const WebAppScreen = lazy(async () => ({ default: (await import('./screens/WebAppScreen.js')).WebAppScreen }));
+const PageScreen = lazy(async () => ({ default: (await import('./screens/PageScreen.js')).PageScreen }));
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -28,13 +32,25 @@ type BackTarget =
   | { type: 'finderFolder'; folderPath: string }
   | { type: 'finderFile'; filePath: string };
 
+interface Recovery {
+  original?: GuidedState;
+  paths: string[];
+  excluded: string[];
+}
+
 interface OpenProjectOptions {
+  recovery?: Recovery;
+  task?: string;
   workflowId?: string;
   sourceFilePath?: string;
   backTo?: BackTarget;
 }
 
 type GuidedState = {
+  task?: string;
+  sampleError?: string;
+  excluded?: string[];
+  initialDestination?: string;
   projectId: string;
   workflowId?: string;
   schema: UISchema;
@@ -48,12 +64,12 @@ type Screen =
   | { type: 'home'; query?: string }
   | { type: 'voice' }
   | { type: 'page'; creationId: string }
-  | { type: 'discovery'; intent: string }
+  | { type: 'discovery'; intent: string; goal?: string; recovery?: Recovery }
   | { type: 'finderHome'; backTo?: BackTarget }
   | { type: 'finderFolder'; folderPath: string; backTo?: BackTarget }
   | { type: 'finderFile'; filePath: string; backTo?: BackTarget }
-  | { type: 'installing'; owner: string; repo: string; projectName: string; searchResult?: SearchResult; intent?: string; backTo?: BackTarget; launchFilePath?: string }
-  | { type: 'compatibility'; project: ProjectMeta; backTo?: BackTarget }
+  | { type: 'installing'; owner: string; repo: string; projectName: string; searchResult?: SearchResult; intent?: string; goal?: string; backTo?: BackTarget; launchFilePath?: string; recovery?: Recovery }
+  | { type: 'compatibility'; project: ProjectMeta; backTo?: BackTarget; task?: string; recovery?: Recovery }
   | { type: 'web-app'; project: ProjectMeta; url: string; backTo?: BackTarget }
   | ({ type: 'guided' } & GuidedState)
   | ({ type: 'result'; outputFiles: string[]; outputDir: string; logs: ExecLogEvent[]; lastValues: Record<string, unknown> } & GuidedState);
@@ -76,27 +92,32 @@ function buildFileLaunchOptions(schema: UISchema, filePath: string, workflowId?:
   const fileStep = getAutoFillStep(schema, workflowId);
   const fileName = filePath.split(/[\\/]/).pop() ?? filePath;
   if (!fileStep) {
-    return { contextHint: { title: fileName, description: 'Choose where this file goes below.' } };
+    return { contextHint: { title: fileName, description: tr('shell.fileHint') } };
   }
   return { initialValues: { [fileStep.id]: fileStep.multiple ? [filePath] : filePath } };
 }
 
 function workflowTitle(schema: UISchema, workflowId?: string): string {
   const wf = schema.workflows.find((w) => w.id === workflowId) ?? schema.workflows[0];
-  return wf ? jobTitle(wf.name) : schema.projectName;
+  return wf ? taskTitle(wf) : schema.projectName;
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
+  const t = useT();
   const [screen, setScreen] = useState<Screen>({ type: 'home' });
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [schemas, setSchemas] = useState<Map<string, UISchema>>(new Map());
   const [creations, setCreations] = useState<Creation[]>([]);
   const [dockerRunning, setDockerRunning] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
-  const [showSettings, setShowSettings] = useState(false);
+  const [settings, setSettings] = useState<'general' | 'docker' | null>(null);
+  const showSettings = settings !== null;
   const [keyPrompt, setKeyPrompt] = useState<{ reason?: string } | null>(null);
+  const [restoreNotice, setRestoreNotice] = useState<{ ok: boolean; detail?: string } | null>(null);
+  const [navigationError, setNavigationError] = useState(false);
+  const restoring = useRef(false);
   // Bumped after an AI key is connected so the screen that needed it retries.
   const [retryKey, setRetryKey] = useState(0);
 
@@ -108,14 +129,25 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
   const navSeq = useRef(0);
 
   // ── Data ──────────────────────────────────────────────────────────────
+  const refreshRevision = useRef(0);
   const refreshProjects = useCallback(async () => {
-    const res = await window.electronAPI.projects.list();
-    setProjects(res.projects);
+    const revision = ++refreshRevision.current;
+    let res;
+    try {
+      res = await window.electronAPI.projects.list();
+    } catch {
+      if (revision === refreshRevision.current) setNavigationError(true);
+      return;
+    }
+    if (revision !== refreshRevision.current) return;
     const ready = res.projects.filter((p) => p.status === 'ready' && p.projectType !== 'web-app');
     const entries = await Promise.all(ready.map(async (p) => {
-      const got = await window.electronAPI.projects.get({ projectId: p.projectId });
-      return got.ok && got.schema ? [p.projectId, got.schema] as const : null;
+      const got = await window.electronAPI.projects.get({ projectId: p.projectId }).catch(() => null);
+      return got?.ok && got.schema ? [p.projectId, got.schema] as const : null;
     }));
+    if (revision !== refreshRevision.current) return;
+    setProjects(res.projects);
+    setNavigationError(false);
     setSchemas(new Map(entries.filter((e): e is readonly [string, UISchema] => e !== null)));
   }, []);
 
@@ -162,10 +194,10 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
   async function confirmLeave(): Promise<boolean> {
     if (!runningJob.current) return true;
     const res = await window.electronAPI.dialog.confirm({
-      title: 'Stop and leave?',
-      message: `“${runningJob.current}” is still running.`,
-      detail: 'Leaving this screen stops it. Files it already finished are kept.',
-      confirmLabel: 'Stop and leave',
+      title: t('shell.leave.title'),
+      message: t('shell.leave.message', { name: runningJob.current }),
+      detail: t('shell.leave.detail'),
+      confirmLabel: t('shell.leave.confirm'),
     });
     // The form stops its run when it unmounts.
     if (res.confirmed) { runningJob.current = null; setRunning(null); }
@@ -191,36 +223,68 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
     const stale = () => seq !== navSeq.current;
     const backTo = options?.backTo ?? { type: 'home' as const };
 
-    const res = await window.electronAPI.projects.get({ projectId });
+    let res;
+    try {
+      res = await window.electronAPI.projects.get({ projectId });
+    } catch {
+      if (!stale()) setNavigationError(true);
+      return;
+    }
     if (stale()) return;
     const meta = res.meta;
+    const catalog = matchCatalogJob(options?.task ?? '');
+    const workflowId = options?.workflowId ?? (catalog?.projectId.toLowerCase() === projectId.toLowerCase() ? catalog.workflow.id : undefined);
 
-    if (res.ok && meta?.projectType === 'web-app') {
-      const launched = await window.electronAPI.projects.launch({ projectId });
+    if (res.ok && meta?.projectType === 'web-app' && workflowId === undefined) {
+      let launched;
+      try {
+        launched = await window.electronAPI.projects.launch({ projectId });
+      } catch {
+        if (!stale()) setNavigationError(true);
+        return;
+      }
       if (stale()) return;
       if (launched.ok && launched.url) setScreen({ type: 'web-app', project: meta, url: launched.url, backTo });
-      else setScreen({ type: 'compatibility', project: { ...meta, supportReason: launched.error ?? meta.supportReason }, backTo });
+      else setScreen({ type: 'compatibility', project: { ...meta, supportReason: launched.error ?? meta.supportReason }, backTo, task: options?.task, recovery: options?.recovery });
       return;
     }
-    if (res.ok && meta && (meta.status === 'unsupported' || meta.status === 'error')) {
-      setScreen({ type: 'compatibility', project: meta, backTo });
+    const selected = workflowId !== undefined ? res.schema?.workflows.find(w => w.id === workflowId) : res.schema?.workflows[0];
+    if (workflowId !== undefined && !selected && res.schema) {
+      if (meta) setScreen({ type: 'compatibility', project: { ...meta, supportReason: t('shell.navigation.failed') }, backTo, task: options?.task, recovery: options?.recovery });
+      else setNavigationError(true);
       return;
     }
-    // Tools set up through Docker can't run while Docker is off. Setting them
-    // up again uses CLUI's own downloads for known tools.
-    const dockerOnly = !!meta && needsDocker(meta) && !(await window.electronAPI.docker.checkHealth().then((h) => h.ok).catch(() => false));
+    const sample = selected && sampleFailure(meta?.verification, selected.id);
+    if (res.ok && meta && !sample && (meta.status === 'unsupported' || meta.status === 'error')) {
+      setScreen({ type: 'compatibility', project: meta, backTo, task: options?.task, recovery: options?.recovery });
+      return;
+    }
+    // An unavailable Docker daemon does not invalidate an installed job.
+    const dockerOnly = !sample && !!meta && needsDocker(meta) && !(await window.electronAPI.docker.checkHealth().then((h) => h.ok).catch(() => false));
     if (stale()) return;
-    if (!res.ok || !res.schema || dockerOnly) {
+    if (dockerOnly) {
+      setSettings('docker');
+      return;
+    }
+    if (!res.ok || !res.schema) {
       if (meta) {
-        setScreen({ type: 'installing', owner: meta.owner, repo: meta.repo, projectName: meta.repo, backTo, launchFilePath: options?.sourceFilePath });
+        setScreen({ type: 'compatibility', project: { ...meta, supportReason: res.error ?? t('setup.install.failed') }, backTo, task: options?.task, recovery: options?.recovery });
+      } else {
+        setNavigationError(true);
       }
       return;
     }
-    const fileLaunch = options?.sourceFilePath ? buildFileLaunchOptions(res.schema, options.sourceFilePath, options.workflowId) : {};
+    const recovery = options?.recovery;
+    const fileLaunch = options?.sourceFilePath ? buildFileLaunchOptions(res.schema, options.sourceFilePath, workflowId) : {};
+    if (recovery && selected) fileLaunch.initialValues = transferFiles(selected, recovery.paths);
     setScreen({
       type: 'guided',
       projectId,
-      workflowId: options?.workflowId,
+      sampleError: sample ? sample.detail || 'Sample failed' : undefined,
+      initialDestination: recovery?.original?.initialDestination,
+      excluded: recovery?.excluded,
+      task: options?.task,
+      workflowId,
       schema: res.schema,
       schemaSource: meta?.schemaSource,
       backTo,
@@ -246,9 +310,9 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
   async function removeThing(thing: Thing) {
     if (thing.kind === 'page' && thing.creationId) {
       const res = await window.electronAPI.dialog.confirm({
-        title: 'Move to Trash',
-        message: `Move “${thing.title}” to the Trash?`,
-        confirmLabel: 'Move to Trash',
+        title: t('shell.moveToTrash'),
+        message: t('shell.trash.message', { name: thing.title }),
+        confirmLabel: t('shell.moveToTrash'),
       });
       if (!res.confirmed) return;
       const res2 = await window.electronAPI.creations.remove({ id: thing.creationId });
@@ -259,12 +323,12 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
     if (!thing.projectId) return;
     const jobCount = things.filter((t) => t.projectId === thing.projectId).length;
     const res = await window.electronAPI.dialog.confirm({
-      title: 'Remove from CLUI',
+      title: t('shell.removeFromClui'),
       message: jobCount > 1
-        ? `Remove “${thing.title}” and the ${jobCount - 1} other things that use the same tool?`
-        : `Remove “${thing.title}”?`,
-      detail: 'Your own files are not touched. You can add it again later.',
-      confirmLabel: 'Remove',
+        ? t('shell.remove.messageOthers', { name: thing.title, count: jobCount - 1 })
+        : t('shell.remove.message', { name: thing.title }),
+      detail: t('shell.remove.detail'),
+      confirmLabel: t('shell.remove.confirm'),
     });
     if (!res.confirmed) return;
     const open = screen.type === 'guided' || screen.type === 'result' ? screen.projectId
@@ -276,6 +340,35 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
     }
     await window.electronAPI.projects.remove({ projectId: thing.projectId });
     await refreshProjects();
+  }
+
+  async function restoreThing(thing: Thing) {
+    const projectId = thing.projectId;
+    if (!projectId || restoring.current || !projects.some(p => p.projectId === projectId && p.canRollback)) return;
+    restoring.current = true;
+    setRestoreNotice(null);
+    try {
+      const consent = await window.electronAPI.dialog.confirm({
+        title: t('shell.restore.title'),
+        message: t('shell.restore.message', { name: thing.title }),
+        confirmLabel: t('shell.restore.action'),
+      });
+      if (!consent.confirmed) return;
+      if (!(await confirmLeave())) return;
+      const open = screen.type === 'guided' || screen.type === 'result' ? screen.projectId
+        : screen.type === 'web-app' || screen.type === 'compatibility' ? screen.project.projectId : undefined;
+      if (open === projectId) {
+        navSeq.current += 1;
+        setScreen({ type: 'home' });
+      }
+      const result = await window.electronAPI.projects.rollback({ projectId });
+      setRestoreNotice({ ok: result.ok, detail: result.ok ? undefined : result.error });
+      await refreshProjects();
+    } catch (error) {
+      setRestoreNotice({ ok: false, detail: error instanceof Error ? error.message : undefined });
+    } finally {
+      restoring.current = false;
+    }
   }
 
   async function showThingFile(thing: Thing) {
@@ -303,7 +396,7 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
     <div style={styles.root} data-theme={theme}>
       {!isOnline && (
         <div style={styles.offlineBanner} role="status">
-          You're offline. Finding new tools needs the internet; things you already have still work.
+          {t('shell.offline')}
         </div>
       )}
 
@@ -317,13 +410,30 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
           onNew={() => void go({ type: 'home' })}
           onOpenThing={(t) => void openThing(t)}
           onRemoveThing={(t) => void removeThing(t)}
+          rollbackProjects={new Set(projects.filter(p => p.canRollback).map(p => p.projectId))}
+          onRestoreThing={(t) => void restoreThing(t)}
           onShowThingFile={(t) => void showThingFile(t)}
-          onOpenSettings={() => setShowSettings(true)}
+          onOpenSettings={() => setSettings('general')}
         />
 
         <main style={styles.main}>
+          {navigationError && (
+            <div role="alert">
+              {t('shell.navigation.failed')}
+              <button type="button" onClick={() => setNavigationError(false)}>{t('common.close')}</button>
+            </div>
+          )}
+          {restoreNotice && (
+            <div role={restoreNotice.ok ? 'status' : 'alert'}>
+              {t(restoreNotice.ok ? 'shell.restore.success' : 'shell.restore.failed')}
+              {!restoreNotice.ok && restoreNotice.detail && <p>{restoreNotice.detail}</p>}
+              <button type="button" onClick={() => setRestoreNotice(null)}>{t('common.close')}</button>
+            </div>
+          )}
+          <Suspense fallback={<div role="status" className="ui-page">{t('jobs.finder.loading')}</div>}>
           {screen.type === 'home' && (
             <HomeScreen
+              offline={!isOnline}
               key={screen.query ?? ''}
               things={things}
               initialQuery={screen.query}
@@ -345,6 +455,7 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
                 creationId={screen.creationId}
                 title={page.title}
                 createdAt={page.createdAt}
+                obscured={showSettings || keyPrompt !== null}
                 onBack={() => void go({ type: 'home' })}
                 onRename={(title) => renameCreation(screen.creationId, title)}
                 onRemove={() => void removeThing(page)}
@@ -354,10 +465,12 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
 
           {screen.type === 'voice' && (
             <AssistantScreen
+              autoStart
               key={retryKey}
-              onFindTool={(intent) => void go({ type: 'discovery', intent })}
+              onFindTool={(intent, goal) => void go({ type: 'discovery', intent, goal })}
+              onOpenPage={(creationId) => void refreshCreations().then(() => go({ type: 'page', creationId }))}
               onTypeInstead={() => void go({ type: 'home' })}
-              onNeedKey={() => needKey('The voice assistant uses an AI service to understand you.')}
+              onNeedKey={() => needKey(t('shell.needKey.voice'))}
               onCreated={() => void refreshCreations()}
             />
           )}
@@ -366,13 +479,16 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
             <DiscoveryScreen
               key={`${screen.intent}:${retryKey}`}
               intent={screen.intent}
+              goal={screen.goal}
               installedProjects={projects}
-              onInstall={(owner, repo, name, searchResult) => {
-                void go({ type: 'installing', owner, repo, projectName: name, searchResult, intent: screen.intent, backTo: { type: 'home', query: screen.intent } });
+              exclude={screen.recovery?.excluded}
+              immediate={!!screen.recovery || screen.goal !== undefined}
+              onInstall={(owner, repo, name, searchResult, task) => {
+                void go({ type: 'installing', owner, repo, projectName: name, searchResult, recovery: screen.recovery, intent: task, goal: screen.goal ?? (screen.recovery ? undefined : task), backTo: { type: 'home', query: screen.intent } });
               }}
-              onOpenProject={(projectId) => void openProject(projectId, { backTo: { type: 'home', query: screen.intent } })}
-              onBack={() => void go({ type: 'home', query: screen.intent })}
-              onNeedKey={() => needKey('Finding new tools uses an AI service to match what you described.')}
+              onOpenProject={(projectId, workflowId) => void handleInstallComplete(projectId, { workflowId, recovery: screen.recovery, task: screen.intent, backTo: { type: 'home', query: screen.intent } })}
+              onBack={() => void go(screen.recovery?.original ? { ...screen.recovery.original, type: 'guided' } : { type: 'home', query: screen.intent })}
+              onNeedKey={() => needKey(t('shell.needKey.discovery'))}
             />
           )}
 
@@ -416,19 +532,26 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
               projectName={screen.projectName}
               searchResult={screen.searchResult}
               intent={screen.intent}
+              goal={screen.goal}
               onComplete={(projectId) => {
-                void handleInstallComplete(projectId, { sourceFilePath: screen.launchFilePath, backTo: screen.backTo });
+                const catalog = matchCatalogJob(screen.intent ?? '');
+                const workflowId = catalog?.projectId.toLowerCase() === projectId.toLowerCase() ? catalog.workflow.id : undefined;
+                void handleInstallComplete(projectId, { workflowId, task: screen.intent, recovery: screen.recovery, sourceFilePath: screen.launchFilePath, backTo: screen.backTo });
               }}
-              onBack={() => navigateTo(screen.backTo)}
-              onNeedKey={() => needKey('Setting up this tool uses an AI service to build its screen.')}
+              onBack={() => screen.recovery?.original ? void go({ ...screen.recovery.original, type: 'guided' }) : navigateTo(screen.backTo)}
+              onNeedKey={() => needKey(t('shell.needKey.setup'))}
             />
           )}
 
           {screen.type === 'compatibility' && (
             <CompatibilityScreen
               project={screen.project}
-              onBack={() => navigateTo(screen.backTo)}
-              onFindAlternative={(intent) => void go({ type: 'discovery', intent })}
+              onRetry={() => void go({ type: 'installing', owner: screen.project.owner, repo: screen.project.repo,
+                projectName: screen.project.repo, intent: screen.task, recovery: screen.recovery, backTo: screen.backTo })}
+              onBack={() => screen.recovery?.original ? void go({ ...screen.recovery.original, type: 'guided' }) : navigateTo(screen.backTo)}
+              onFindAlternative={(intent) => void go({ type: 'discovery', intent: screen.task || intent,
+                recovery: { paths: [], ...screen.recovery, excluded: [...(screen.recovery?.excluded ?? []), screen.project.projectId] },
+              })}
             />
           )}
 
@@ -449,6 +572,21 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
               workflowId={screen.workflowId}
               schemaSource={screen.schemaSource}
               initialValues={screen.initialValues}
+              sampleError={screen.sampleError}
+              initialDestination={screen.initialDestination}
+              alternativeLabel={t('jobs.task.searchAI')}
+              onAlternative={(values, destination) => {
+                const intent = screen.task || workflowTitle(screen.schema, screen.workflowId);
+                const recovery: Recovery = {
+                  original: { ...screen, initialValues: values, initialDestination: destination },
+                  paths: fileInputPaths(screen.schema, screen.workflowId, values),
+                  excluded: [...(screen.excluded ?? []), screen.projectId],
+                };
+                const job = screen.schema.workflows.find(w => w.id === screen.workflowId) ?? screen.schema.workflows[0];
+                const local = testedAlternative(job, recovery.excluded, projects.filter(p => dockerRunning || !needsDocker(p)), schemas);
+                if (local) void openProject(local.projectId, { workflowId: local.workflowId, task: intent, recovery, backTo: screen.backTo });
+                else void go({ type: 'discovery', intent, recovery });
+              }}
               contextHint={screen.contextHint}
               onRunningChange={(isRunning) => {
                 runningJob.current = isRunning ? workflowTitle(screen.schema, screen.workflowId) : null;
@@ -462,7 +600,7 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
                 setScreen({ ...guided, type: 'result', outputFiles, outputDir, logs, lastValues: values });
               }}
               onBack={() => navigateTo(screen.backTo)}
-              onNeedKey={() => needKey('Fixing a failed run uses an AI service.')}
+              onNeedKey={() => needKey(t('shell.needKey.fix'))}
             />
           )}
 
@@ -480,15 +618,17 @@ export function SimpleApp({ theme, onToggleTheme, onSwitchToClassic }: Props) {
               onDone={() => navigateTo(screen.backTo)}
             />
           )}
+          </Suspense>
         </main>
       </div>
 
       {showSettings && (
         <SimpleSettings
+          showDocker={settings === 'docker'}
           theme={theme}
-          onClose={() => setShowSettings(false)}
+          onClose={() => setSettings(null)}
           onToggleTheme={onToggleTheme}
-          onSwitchToClassic={() => { setShowSettings(false); onSwitchToClassic(); }}
+          onSwitchToClassic={() => { setSettings(null); onSwitchToClassic(); }}
         />
       )}
 

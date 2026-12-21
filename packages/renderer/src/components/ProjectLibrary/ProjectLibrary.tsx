@@ -1,4 +1,4 @@
-import type { ProjectMeta } from '@gui-bridge/shared';
+import type { ProjectMeta, ProjectInstallResponse } from '@gui-bridge/shared';
 
 type MainView =
   | { type: 'browser' }
@@ -14,6 +14,7 @@ interface Props {
   onUninstall: (projectId: string) => void;
   onOpenFolder: (projectId: string) => void;
   onGenerateUi: (projectId: string) => void;
+  onRollback: (projectId: string) => Promise<ProjectInstallResponse>;
 }
 
 export function ProjectLibrary({
@@ -23,10 +24,34 @@ export function ProjectLibrary({
   onUninstall,
   onOpenFolder,
   onGenerateUi,
+  onRollback,
 }: Props) {
   const activeProjectId = view.type === 'project' ? view.projectId : null;
   const [hoveredId, setHoveredId] = React.useState<string | null>(null);
   const [menuFor, setMenuFor] = React.useState<string | null>(null);
+  const [notice, setNotice] = React.useState<{ ok: boolean; detail?: string } | null>(null);
+  const restoring = React.useRef(false);
+
+  async function handleRollback(projectId: string, repoName: string) {
+    setMenuFor(null);
+    if (restoring.current) return;
+    restoring.current = true;
+    setNotice(null);
+    try {
+      const consent = await window.electronAPI.dialog.confirm({
+        title: 'Restore previous installation?',
+        message: `Restore the previous installation of ${repoName}?`,
+        confirmLabel: 'Restore previous installation',
+      });
+      if (!consent.confirmed) return;
+      const result = await onRollback(projectId);
+      setNotice({ ok: result.ok, detail: result.error });
+    } catch (error) {
+      setNotice({ ok: false, detail: error instanceof Error ? error.message : undefined });
+    } finally {
+      restoring.current = false;
+    }
+  }
 
   async function handleUninstall(projectId: string, repoName: string) {
     setMenuFor(null);
@@ -54,6 +79,13 @@ export function ProjectLibrary({
     <div style={styles.sidebar}>
       {/* App name */}
       <div style={styles.brand}>CLUI</div>
+      {notice && (
+        <div role={notice.ok ? 'status' : 'alert'}>
+          {notice.ok ? 'Previous installation restored.' : 'Could not restore the previous installation.'}
+          {!notice.ok && notice.detail && <p>{notice.detail}</p>}
+          <button type="button" onClick={() => setNotice(null)}>Close</button>
+        </div>
+      )}
 
       {/* Add New */}
       <button
@@ -119,6 +151,11 @@ export function ProjectLibrary({
               {/* Context menu */}
               {showMenu && (
                 <div style={styles.menu} onMouseLeave={() => setMenuFor(null)}>
+                  {p.canRollback && (
+                    <button type="button" style={styles.menuItem} onClick={() => void handleRollback(p.projectId, p.repo)}>
+                      Restore previous installation
+                    </button>
+                  )}
                   {p.status === 'no-schema' && (
                     <button type="button" style={styles.menuItem} onClick={() => { onGenerateUi(p.projectId); setMenuFor(null); }}>
                       ✨ Generate UI

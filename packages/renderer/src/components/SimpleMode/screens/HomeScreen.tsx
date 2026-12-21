@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon, IconButton } from '../../ui/index.js';
 import type { Thing } from '../things.js';
+import { useT } from '../../../i18n/index.js';
 import './HomeScreen.css';
 
 interface Props {
   things: Thing[];
+  offline?: boolean;
   onAsk: (intent: string) => void;
   onVoice: () => void;
   onOpenThing: (thing: Thing) => void;
@@ -21,7 +23,8 @@ interface Props {
  * folder or a recent one) sits behind the attach button, and a file can be
  * dropped anywhere on the page. Your things live in the sidebar.
  */
-export function HomeScreen({ onAsk, onVoice, onOpenFile, onOpenFolder, onOpenRecent, initialQuery }: Props) {
+export function HomeScreen({ offline, onAsk, onVoice, onOpenFile, onOpenFolder, onOpenRecent, initialQuery }: Props) {
+  const t = useT();
   const [text, setText] = useState(initialQuery ?? '');
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -34,7 +37,7 @@ export function HomeScreen({ onAsk, onVoice, onOpenFile, onOpenFolder, onOpenRec
   async function pick(kind: 'file' | 'folder') {
     setMenuOpen(false);
     const result = await window.electronAPI.files.pick({
-      title: kind === 'file' ? 'Choose a file' : 'Choose a folder',
+      title: kind === 'file' ? t('assistant.home.chooseFile') : t('assistant.home.chooseFolder'),
       properties: [kind === 'file' ? 'openFile' : 'openDirectory'],
     });
     const chosen = !result.canceled ? result.filePaths[0] : undefined;
@@ -59,7 +62,7 @@ export function HomeScreen({ onAsk, onVoice, onOpenFile, onOpenFolder, onOpenRec
       onDrop={handleDrop}
     >
       <div className="home__center">
-        <h1 className="home__title">What do you want to do?</h1>
+        <h1 className="home__title">{t('assistant.home.title')}</h1>
 
         <form className="home__box" onSubmit={(event) => { event.preventDefault(); submit(text); }}>
           <StartFromMenu
@@ -75,17 +78,17 @@ export function HomeScreen({ onAsk, onVoice, onOpenFile, onOpenFolder, onOpenRec
             autoFocus
             value={text}
             onChange={(event) => setText(event.target.value)}
-            placeholder="Turn an iPhone photo into a JPG…"
-            aria-label="What do you want to do?"
+            placeholder={t('assistant.home.placeholder')}
+            aria-label={t('assistant.home.title')}
           />
           <div className="home__actions">
             {text.trim()
-              ? <IconButton icon="send" label="Go" type="submit" />
-              : <IconButton icon="mic" label="Talk instead" onClick={onVoice} />}
+              ? <IconButton icon="send" label={t('assistant.home.go')} type="submit" />
+              : <IconButton disabled={offline} icon="mic" label={t('assistant.home.talkInstead')} onClick={onVoice} />}
           </div>
         </form>
 
-        <p className="home__drop" aria-live="polite">{dragging ? 'Drop to see what CLUI can do with it' : ''}</p>
+        <p className="home__drop" aria-live="polite">{dragging ? t('assistant.home.drop') : ''}</p>
       </div>
     </div>
   );
@@ -101,6 +104,7 @@ interface MenuProps {
 }
 
 function StartFromMenu({ open, onToggle, onClose, onFile, onFolder, onRecent }: MenuProps) {
+  const t = useT();
   const wrapRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const onCloseRef = useRef(onClose);
@@ -135,8 +139,8 @@ function StartFromMenu({ open, onToggle, onClose, onFile, onFolder, onRecent }: 
         ref={buttonRef}
         type="button"
         className="ui-icon-btn"
-        aria-label="Start from a file or folder"
-        title="Start from a file or folder"
+        aria-label={t('assistant.home.startFromFileOrFolder')}
+        title={t('assistant.home.startFromFileOrFolder')}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={onToggle}
@@ -144,15 +148,15 @@ function StartFromMenu({ open, onToggle, onClose, onFile, onFolder, onRecent }: 
         <Icon name="attach" size={18} />
       </button>
       {open && (
-        <div className="home__menu" role="menu" aria-label="Start from">
+        <div className="home__menu" role="menu" aria-label={t('assistant.home.startFrom')}>
           <button type="button" role="menuitem" tabIndex={-1} className="home__menuitem" onClick={onFile}>
-            <Icon name="file" size={16} /> A file…
+            <Icon name="file" size={16} /> {t('assistant.home.aFile')}
           </button>
           <button type="button" role="menuitem" tabIndex={-1} className="home__menuitem" onClick={onFolder}>
-            <Icon name="folder" size={16} /> A folder…
+            <Icon name="folder" size={16} /> {t('assistant.home.aFolder')}
           </button>
           <button type="button" role="menuitem" tabIndex={-1} className="home__menuitem" onClick={onRecent}>
-            <Icon name="refresh" size={16} /> Recent files and folders
+            <Icon name="refresh" size={16} /> {t('assistant.home.recent')}
           </button>
         </div>
       )}

@@ -162,6 +162,14 @@ export interface ManagedPythonTool {
 
 export const MANAGED_PYTHON_TOOLS: readonly ManagedPythonTool[] = [
   {
+    projectKey: 'artifexsoftware--pdf2docx',
+    package: 'pdf2docx',
+    version: '0.5.13',
+    binary: 'pdf2docx',
+    python: '3.12',
+    license: 'MIT',
+  },
+  {
     projectKey: 'saulpw--visidata',
     package: 'visidata',
     version: '3.5',

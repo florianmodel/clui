@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { SchemaValidator } from './SchemaValidator.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { UISchema, CapabilityDump } from '@gui-bridge/shared';
@@ -6,34 +8,50 @@ import { pinNetworkToStored } from '../projects/FixedJob.js';
 
 export class SchemaCache {
   private baseDir: string;
+  private validator = new SchemaValidator();
+
+  private directory(key: string): string {
+    if (!key || key === '.' || key === '..' || /[\\/]/.test(key)) throw new Error('Invalid schema cache key.');
+    return path.join(this.baseDir, key);
+  }
+
+  private write(cacheKey: string, name: string, data: unknown): void {
+    const dir = this.directory(cacheKey);
+    fs.mkdirSync(dir, { recursive: true });
+    const temp = path.join(dir, '.' + randomUUID() + '.tmp');
+    try {
+      fs.writeFileSync(temp, JSON.stringify(data, null, 2), { flag: 'wx', mode: 0o600 });
+      fs.renameSync(temp, path.join(dir, name));
+    } finally { fs.rmSync(temp, { force: true }); }
+  }
 
   constructor() {
     this.baseDir = getProjectsDir();
   }
 
   get(cacheKey: string): UISchema | null {
-    const schemaPath = path.join(this.baseDir, cacheKey, 'schema.json');
+    const schemaPath = path.join(this.directory(cacheKey), 'schema.json');
     try {
       const content = fs.readFileSync(schemaPath, 'utf8');
-      return JSON.parse(content) as UISchema;
+      const schema = JSON.parse(content) as UISchema;
+      this.validator.validateForStorage(schema);
+      return schema;
     } catch {
       return null;
     }
   }
 
   save(cacheKey: string, schema: UISchema): void {
-    const projectDir = path.join(this.baseDir, cacheKey);
-    fs.mkdirSync(projectDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(projectDir, 'schema.json'),
-      JSON.stringify(schema, null, 2),
-      'utf8',
-    );
+    this.validator.validateForStorage(schema);
+    if (fs.existsSync(path.join(this.directory(cacheKey), 'meta.json'))) {
+      throw new Error('An installed setup cannot be replaced by a cached job.');
+    }
+    this.write(cacheKey, 'schema.json', schema);
   }
 
   /** Load a cached CapabilityDump, or null if not found. */
   getDump(cacheKey: string): CapabilityDump | null {
-    const dumpPath = path.join(this.baseDir, cacheKey, 'capability-dump.json');
+    const dumpPath = path.join(this.directory(cacheKey), 'capability-dump.json');
     try {
       const content = fs.readFileSync(dumpPath, 'utf8');
       return JSON.parse(content) as CapabilityDump;
@@ -43,17 +61,11 @@ export class SchemaCache {
   }
 
   saveDump(cacheKey: string, dump: CapabilityDump): void {
-    const projectDir = path.join(this.baseDir, cacheKey);
-    fs.mkdirSync(projectDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(projectDir, 'capability-dump.json'),
-      JSON.stringify(dump, null, 2),
-      'utf8',
-    );
+    this.write(cacheKey, 'capability-dump.json', dump);
   }
 
   invalidate(cacheKey: string): void {
-    const schemaPath = path.join(this.baseDir, cacheKey, 'schema.json');
+    const schemaPath = path.join(this.directory(cacheKey), 'schema.json');
     try {
       fs.unlinkSync(schemaPath);
     } catch {
@@ -80,15 +92,11 @@ export class SchemaCache {
 
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      const schemaPath = path.join(this.baseDir, entry.name, 'schema.json');
-      try {
-        const existing = JSON.parse(fs.readFileSync(schemaPath, 'utf8')) as UISchema;
-        if (existing.dockerImage === schema.dockerImage) {
-          fs.writeFileSync(schemaPath, JSON.stringify(pinNetworkToStored(schema, existing), null, 2), 'utf8');
-          return true;
-        }
-      } catch {
-        // unreadable or missing file — skip
+      if (fs.existsSync(path.join(this.directory(entry.name), 'meta.json'))) continue;
+      const existing = this.get(entry.name);
+      if (existing?.dockerImage === schema.dockerImage && existing.projectId === schema.projectId) {
+        this.save(entry.name, pinNetworkToStored(schema, existing));
+        return true;
       }
     }
 

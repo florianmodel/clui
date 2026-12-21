@@ -134,6 +134,8 @@ export interface ElectronAPI {
   exec: {
     run: (req: ExecRunRequest) => Promise<ExecRunResponse>;
     schemaRun: (req: ExecSchemaRunRequest) => Promise<ExecRunResponse>;
+    discardSave: (runId: string) => Promise<void>;
+    retrySave: (req: import('@gui-bridge/shared').RetrySaveRequest) => Promise<ExecCompleteEvent>;
     preview: (req: ExecSchemaRunRequest) => Promise<ExecPreviewResponse>;
     cancel: () => Promise<void>;
     autofix: (req: ExecAutofixRequest) => Promise<ExecAutofixResponse>;
@@ -188,6 +190,7 @@ export interface ElectronAPI {
     install: (req: ProjectInstallRequest) => Promise<ProjectInstallResponse>;
     cancelInstall: (req: ProjectInstallCancelRequest) => Promise<ProjectInstallCancelResponse>;
     list: () => Promise<ProjectListResponse>;
+    rollback: (req: ProjectGetRequest) => Promise<ProjectInstallResponse>;
     get: (req: ProjectGetRequest) => Promise<ProjectGetResponse>;
     remove: (req: ProjectRemoveRequest) => Promise<{ ok: boolean; error?: string }>;
         openFolder: (projectId: string) => Promise<void>;
@@ -223,6 +226,8 @@ const api: ElectronAPI = {
     turn: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_TURN, req),
     plan: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_PLAN, req),
     build: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_BUILD, req),
+    do: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_DO, req),
+    cancel: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_CANCEL, req),
     end: (req) => ipcRenderer.invoke(IPCChannel.ASSISTANT_END, req),
   },
   openrouterAuth: {
@@ -236,6 +241,9 @@ const api: ElectronAPI = {
     showInFolder: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_SHOW, req),
     remove: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_REMOVE, req),
     rename: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_RENAME, req),
+    attach: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_ATTACH, req),
+    updateBounds: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_BOUNDS, req),
+    detach: (req) => ipcRenderer.invoke(IPCChannel.CREATIONS_DETACH, req),
   },
   app: {
     getDesktopPath: () => ipcRenderer.invoke(IPCChannel.APP_GET_PATH, 'desktop'),
@@ -259,6 +267,8 @@ const api: ElectronAPI = {
   exec: {
     run: (req: ExecRunRequest) =>
       ipcRenderer.invoke(IPCChannel.EXEC_RUN, req),
+    discardSave: (runId) => ipcRenderer.invoke(IPCChannel.EXEC_DISCARD_SAVE, runId),
+    retrySave: (req) => ipcRenderer.invoke(IPCChannel.EXEC_RETRY_SAVE, req),
     schemaRun: (req: ExecSchemaRunRequest) =>
       ipcRenderer.invoke(IPCChannel.EXEC_SCHEMA_RUN, req),
     preview: (req: ExecSchemaRunRequest) =>
@@ -356,6 +366,7 @@ const api: ElectronAPI = {
       ipcRenderer.invoke(IPCChannel.PROJECT_INSTALL_CANCEL, req),
     list: () =>
       ipcRenderer.invoke(IPCChannel.PROJECT_LIST),
+    rollback: (req) => ipcRenderer.invoke(IPCChannel.PROJECT_ROLLBACK, req),
     get: (req: ProjectGetRequest) =>
       ipcRenderer.invoke(IPCChannel.PROJECT_GET, req),
     remove: (req: ProjectRemoveRequest) =>
@@ -390,7 +401,11 @@ const api: ElectronAPI = {
 
   on: {
     log: (callback: (event: ExecLogEvent) => void) => {
-      const listener = (_: Electron.IpcRendererEvent, event: ExecLogEvent) => callback(event);
+      const listener = (_: Electron.IpcRendererEvent, event: ExecLogEvent | ExecLogEvent[]) => {
+        if (Array.isArray(event)) {
+          for (const entry of event) callback(entry);
+        } else callback(event);
+      };
       ipcRenderer.on(IPCChannel.EXEC_LOG, listener);
       return () => ipcRenderer.removeListener(IPCChannel.EXEC_LOG, listener);
     },

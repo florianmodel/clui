@@ -4,7 +4,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CREATION_CSP, CREATION_ID_PATTERN, CreationStore, MAX_CREATION_BYTES, prepareCreationPage } from '../CreationStore.js';
 import { VoiceAssistant } from '../../assistant/VoiceAssistant.js';
-import { BUILD_SYSTEM_PROMPT } from '../../assistant/prompt.js';
+import { BUILD_SYSTEM_PROMPT, withLanguage } from '../../assistant/prompt.js';
 
 const PAGE = '<!doctype html><html><head><title>Confetti</title></head><body><script>1</script></body></html>';
 
@@ -123,20 +123,20 @@ describe('VoiceAssistant.build', () => {
     return { assistant: new VoiceAssistant({ apiKey: 'k', chatModel: 'test/model', fetcher }), bodies };
   }
 
-  async function conversation(assistant: VoiceAssistant, text: string): Promise<string> {
+  async function conversation(assistant: VoiceAssistant, text: string) {
     const { sessionId } = await assistant.turn({});
-    await assistant.turn({ sessionId, text });
-    return sessionId!;
+    const { plan } = await assistant.turn({ sessionId, text });
+    return { sessionId: sessionId!, planId: plan?.id ?? 'missing' };
   }
 
   it('builds only from a plan the conversation already showed', async () => {
     const { assistant, bodies } = assistantWith([plan('build'), PAGE]);
-    const sessionId = await conversation(assistant, 'a confetti page please');
-    const made = await assistant.build(sessionId);
+    const action = await conversation(assistant, 'a confetti page please');
+    const made = await assistant.build(action);
     expect(made).toEqual({ title: 'A page with confetti', raw: PAGE });
 
     const request = bodies[bodies.length - 1] as { messages: Array<{ role: string; content: string }> };
-    expect(request.messages[0]).toEqual({ role: 'system', content: BUILD_SYSTEM_PROMPT });
+    expect(request.messages[0]).toEqual({ role: 'system', content: withLanguage(BUILD_SYSTEM_PROMPT, 'en') });
     expect(request.messages[1].content).toContain('Person: a confetti page please');
     expect(request.messages[1].content).toContain('A page with confetti');
   });
@@ -148,12 +148,40 @@ describe('VoiceAssistant.build', () => {
     const tool = assistantWith([plan('tool')]);
     await expect(tool.assistant.build(await conversation(tool.assistant, 'shrink my video'))).rejects.toThrow(/nothing to make/);
 
-    await expect(tool.assistant.build('123e4567-e89b-42d3-a456-426614174000')).rejects.toThrow(/has ended/);
+    await expect(tool.assistant.build({ sessionId: '123e4567-e89b-42d3-a456-426614174000', planId: 'missing' })).rejects.toThrow(/has ended/);
   });
 
   it('reports an empty answer instead of saving it', async () => {
     const { assistant } = assistantWith([plan('build'), '   ']);
     await expect(assistant.build(await conversation(assistant, 'a confetti page'))).rejects.toThrow(/Nothing was made/);
+  });
+
+  it('aborts generation without retrying the request and keeps the same plan available', async () => {
+    let attempts = 0;
+    let started: (() => void) | undefined;
+    const generating = new Promise<void>((resolve) => { started = resolve; });
+    const fetcher: typeof fetch = async (url, init) => {
+      if (!String(url).endsWith('/chat/completions')) return new Response('{}', { status: 400 });
+      const request = JSON.parse(String(init?.body)) as { modalities?: unknown; max_tokens?: number };
+      if (request.modalities) return new Response('{}', { status: 400 });
+      if (request.max_tokens !== 24_000) {
+        return Response.json({ choices: [{ message: { content: plan('build') } }] });
+      }
+      if (++attempts > 1) return Response.json({ choices: [{ message: { content: PAGE } }] });
+      started?.();
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
+    };
+    const assistant = new VoiceAssistant({ apiKey: 'k', chatModel: 'test/model', fetcher });
+    const action = await conversation(assistant, 'a confetti page');
+    const controller = new AbortController();
+    const canceled = assistant.build(action, controller.signal);
+    await generating;
+    controller.abort();
+    await expect(canceled).rejects.toThrow(/abort/i);
+    expect(attempts).toBe(1);
+    await expect(assistant.build(action)).resolves.toEqual({ title: 'A page with confetti', raw: PAGE });
   });
 
   it('tells the page model to stay offline and to ignore instructions in the conversation', () => {

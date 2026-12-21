@@ -3,7 +3,7 @@
  * Must not use Node.js APIs so it works in both environments.
  */
 
-import type { Step, Workflow } from './ui-schema.js';
+import type { Workflow } from './ui-schema.js';
 
 export interface InputBinding {
   stepId: string;
@@ -28,7 +28,8 @@ export interface ResolvedExecution {
  * Returns the last path segment after any '/' or '\'.
  */
 /** `{step_id}` or `{step_id.stem}`. Group 1 = step id, group 2 = ".stem". */
-export const PLACEHOLDER_PATTERN = /\{(\w+)(\.stem)?\}/g;
+export const STEP_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+export const PLACEHOLDER_PATTERN = /\{([a-zA-Z0-9_-]+)(\.stem)?\}/g;
 
 type PlaceholderUsage = 'whole' | 'inline' | 'stem';
 
@@ -201,14 +202,14 @@ function resolveArgToken(
     return resolveValue(placeholders[0][1], false, 'whole');
   }
 
-  let resolved = token;
-  for (const match of placeholders) {
-    const value = resolveValue(match[1], false, match[2] ? 'stem' : 'inline');
-    if (value === null) return null;
-    resolved = resolved.replaceAll(match[0], value);
-  }
-
-  return resolved;
+  // Substitute once. User filenames can themselves contain braces or $&.
+  let omitted = false;
+  const resolved = token.replace(PLACEHOLDER_PATTERN, (_token, id, stem) => {
+    const value = resolveValue(id, false, stem ? 'stem' : 'inline');
+    if (value === null) omitted = true;
+    return value ?? '';
+  });
+  return omitted ? null : resolved;
 }
 
 function resolveArgs(
@@ -223,7 +224,11 @@ function resolveArgs(
     const value = resolveArgToken(token, workflow, resolveValue);
 
     if (value === null) {
-      if (resolved.length > 0 && /^-{1,2}[\w-]+$/.test(resolved[resolved.length - 1])) {
+      const step = workflow.steps.find(s => token === `{${s.id}}` || token === `{${s.id}.stem}`);
+      // Only a literal option directly paired with an omitted value can
+      // disappear. A disabled switch is a complete argument on its own.
+      if (step && !['toggle', 'checkbox'].includes(step.type) &&
+          /^-{1,2}[\w-]+$/.test(args[i - 1] ?? '') && resolved.at(-1) === args[i - 1]) {
         resolved.pop();
       }
       continue;
@@ -356,4 +361,84 @@ export function collectInputFiles(workflow: Workflow, inputs: Record<string, unk
   return buildInputBindings(workflow, inputs)
     .filter((binding) => binding.type === 'file_input')
     .flatMap((binding) => binding.sourcePaths);
+}
+
+/** One template analysis for saved setups, verification, previews and runs.
+ * Inspect template tokens only, never re-interpret a substituted filename. */
+export function executionProblems(workflow: Workflow): string[] {
+  const execution = describeExecutionParts(workflow);
+  const tokens = execution.mode === 'shell' ? [execution.shellScript ?? ''] : execution.args ?? [];
+  const steps = new Map(workflow.steps.map(step => [step.id, step]));
+  const problems = new Set<string>();
+  const used = new Set<string>();
+  if (execution.mode === 'argv' && !execution.executable?.trim()) problems.add('Missing executable.');
+  if (steps.size !== workflow.steps.length) problems.add('Duplicate step id.');
+  if (execution.executable?.match(PLACEHOLDER_PATTERN)) problems.add('The executable must be a fixed name.');
+  for (const [, id, stem] of (workflow.execute.outputPattern ?? '').matchAll(PLACEHOLDER_PATTERN)) {
+    const step = steps.get(id);
+    if (!step) problems.add('Unknown output pattern input {' + id + '}.');
+    else if (stem && (step.type !== 'file_input' || step.multiple)) problems.add('Cannot derive a filename from ' + id + '.');
+  }
+  for (const token of tokens) {
+    for (const match of token.matchAll(PLACEHOLDER_PATTERN)) {
+      const [, id, stem] = match;
+      const step = steps.get(id);
+      if (!step) {
+        problems.add(`Unknown input {${id}}.`);
+        continue;
+      }
+      if (stem) {
+        if (step.type !== 'file_input' || step.multiple) problems.add(`Cannot derive a filename from ${id}.`);
+        continue;
+      }
+      const prefix = token.slice(0, match.index);
+      if (step.type === 'file_input' && !step.multiple) {
+        if (prefix.endsWith('/input/') || (/\/input\/[^/]+\/$/.test(prefix) && !prefix.endsWith('/input/' + id + '/'))) {
+          problems.add(`Expected /input/${id}/{${id}} for the file input.`);
+        }
+        // An output using the original filename does not read the file.
+        if (prefix.endsWith('/output/')) continue;
+      } else if ((step.type === 'directory_input' || step.multiple) && prefix.endsWith('/input/')) {
+        problems.add(`Use the mounted directory /input/${id}.`);
+      }
+      used.add(id);
+    }
+    for (const match of token.matchAll(/\/input\/([a-zA-Z0-9_-]+)(?=\/|[\s"'\x60;,)]|$)/g)) {
+      const step = steps.get(match[1]);
+      if (step?.type === 'directory_input' || (step?.type === 'file_input' && step.multiple)) used.add(step.id);
+    }
+  }
+  for (const step of workflow.steps) {
+    if (!STEP_ID_PATTERN.test(step.id)) problems.add('Invalid step id.');
+    if (used.has(step.id) || step.type === 'toggle' || step.type === 'checkbox') continue;
+    if (step.required || step.type === 'file_input') problems.add(`Unused input {${step.id}}.`);
+  }
+  return [...problems];
+}
+
+/** Strict main-process boundary. Partial form previews can still use resolveExecution. */
+export function compileExecution(workflow: Workflow, inputs: Record<string, unknown>): ResolvedExecution {
+  const problems = executionProblems(workflow);
+  if (problems.length) throw new Error(problems.join(' '));
+  const activeInputs = { ...inputs };
+  for (const step of workflow.steps) {
+    if (step.showIf && inputs[step.showIf.stepId] !== step.showIf.equals) {
+      delete activeInputs[step.id];
+      continue;
+    }
+    const value = inputs[step.id];
+    const missing = value == null || value === '' || (Array.isArray(value) && !value.length);
+    if (missing && step.required && step.type !== 'toggle' && step.type !== 'checkbox') {
+      throw new Error(`Choose a value for ${step.label}.`);
+    }
+    if (missing) continue;
+    if (step.type === 'file_input' || step.type === 'directory_input') {
+      const paths = Array.isArray(value) ? value : [value];
+      if ((paths.length !== 1 && !(step.type === 'file_input' && step.multiple)) ||
+          paths.some(p => typeof p !== 'string' || !p || p.includes('\0'))) {
+        throw new Error(`Choose valid files for ${step.label}.`);
+      }
+    }
+  }
+  return resolveExecution(workflow, activeInputs);
 }

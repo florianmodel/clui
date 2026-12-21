@@ -4,8 +4,8 @@
 
 import type { ExecutionConfig, UISchema, Workflow } from './ui-schema.js';
 import type { CapabilityDump } from './capability-dump.js';
+import type { LanguageSetting } from './languages.js';
 import type {
-  FileAction,
   FileChanges,
   FileContext,
   FileKind,
@@ -25,6 +25,8 @@ export enum IPCChannel {
   EXEC_SCHEMA_RUN = 'exec:schema-run',  // high-level: workflow + inputs
   EXEC_PREVIEW = 'exec:preview',        // what a run would do (command, reads, writes)
   EXEC_CANCEL = 'exec:cancel',     // renderer → main (stop running container)
+  EXEC_DISCARD_SAVE = 'exec:discard-save',
+  EXEC_RETRY_SAVE = 'exec:retry-save',
   EXEC_LOG = 'exec:log',           // main → renderer (streaming)
   EXEC_COMPLETE = 'exec:complete', // main → renderer (final result)
 
@@ -85,6 +87,7 @@ export enum IPCChannel {
 
   // One-click update
   PROJECT_CHECK_UPDATE = 'project:checkUpdate',
+  PROJECT_ROLLBACK = 'project:rollback',
   PROJECT_APPLY_UPDATE = 'project:applyUpdate',
 
   // Native runtime (Docker-free execution)
@@ -129,11 +132,16 @@ export enum IPCChannel {
   ASSISTANT_PLAN = 'assistant:plan',
   ASSISTANT_END = 'assistant:end',
   ASSISTANT_BUILD = 'assistant:build',
+  ASSISTANT_DO = 'assistant:do',
+  ASSISTANT_CANCEL = 'assistant:cancel',
   CREATIONS_LIST = 'creations:list',
   CREATIONS_OPEN = 'creations:open',
   CREATIONS_SHOW = 'creations:show',
   CREATIONS_REMOVE = 'creations:remove',
   CREATIONS_RENAME = 'creations:rename',
+  CREATIONS_ATTACH = 'creations:attach',
+  CREATIONS_BOUNDS = 'creations:bounds',
+  CREATIONS_DETACH = 'creations:detach',
 
   // Sign in with OpenRouter (OAuth PKCE; the key never crosses IPC)
   OPENROUTER_SIGN_IN_START = 'openrouter:signInStart',
@@ -184,7 +192,10 @@ export interface DockerBuildResponse {
   error?: string;
 }
 
+export interface RetrySaveRequest { runId: string; outputDir: string }
+
 export interface ExecRunResponse {
+  destinationError?: boolean;
   ok: boolean;
   runId?: string;
   containerId?: string;
@@ -194,6 +205,9 @@ export interface ExecRunResponse {
 }
 
 export interface ExecLogEvent {
+  stage?: 'preparing' | 'processing' | 'saving';
+  completed?: number;
+  total?: number;
   runId: string;
   stream: 'stdout' | 'stderr' | 'system';
   line: string;
@@ -201,6 +215,9 @@ export interface ExecLogEvent {
 }
 
 export interface ExecCompleteEvent {
+  canceled?: boolean;
+  recoverable?: boolean;
+  destinationError?: boolean;
   runId: string;
   exitCode: number;
   outputFiles: string[]; // absolute host paths
@@ -307,8 +324,12 @@ export interface WindowConfig {
 
 export type LLMProvider = 'anthropic' | 'openai' | 'openrouter';
 
-/** Default OpenRouter model when the user has not chosen one. */
-export const DEFAULT_OPENROUTER_MODEL = 'openai/gpt-6-luna';
+export const CODEX_MODEL = 'gpt-6.1-terra';
+export const FALLBACK_MODEL = 'gpt-6-luna';
+export const WORKFLOW_MODEL = `openai/${CODEX_MODEL}`;
+
+/** Voice and general chat default. */
+export const DEFAULT_OPENROUTER_MODEL = `openai/${FALLBACK_MODEL}`;
 
 /** Allowed shape of an OpenRouter model slug: "vendor/model" with an optional ":variant". */
 export const OPENROUTER_MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}(:[A-Za-z0-9._-]{1,32})?$/;
@@ -323,12 +344,16 @@ export interface AppConfig {
   openrouterModel?: string;
   /** Use mock LLM client (no API key needed, returns a basic schema) */
   mockMode?: boolean;
+  /** Opt in to submitting failure diagnostics for automatic AI repair. */
+  autoRepair?: boolean;
   /** Set to true after the user completes first-run onboarding */
   onboardingComplete?: boolean;
   /** Last window position/size — managed by main process */
   window?: WindowConfig;
   /** UI mode: 'simple' (default, new guided flow) or 'classic' (original interface) */
   uiMode?: 'simple' | 'classic';
+  /** Language for CLUI's screens and the voice assistant; unset or "system" follows the computer. */
+  language?: LanguageSetting;
 }
 
 export interface ConfigGetResponse {
@@ -345,8 +370,10 @@ export interface ConfigSetRequest {
   llmProvider?: LLMProvider;
   openrouterModel?: string;
   mockMode?: boolean;
+  autoRepair?: boolean;
   onboardingComplete?: boolean;
   uiMode?: 'simple' | 'classic';
+  language?: LanguageSetting;
 }
 
 export interface ValidateKeyRequest {
@@ -366,11 +393,11 @@ export interface AnalysisProgressEvent {
 }
 
 export interface ExecAutofixRequest {
+  /** True when the person explicitly requested a repair. */
+  manual?: boolean;
   workflow: Workflow;
-  failedCommand: string;
+  /** Legacy resolved command, ignored by the repair request handler. */
   errorOutput: string;
-  /** Actual form values the user entered — gives LLM concrete file/value context */
-  inputValues?: Record<string, unknown>;
   /** Validator warnings from schema generation (helps LLM understand pre-existing issues) */
   schemaWarnings?: string[];
 }
@@ -472,6 +499,7 @@ export interface InstallState {
 }
 
 export interface ProjectMeta {
+  canRollback?: boolean;
   projectId: string;  // "{owner}--{repo}"
   owner: string;
   repo: string;
@@ -492,7 +520,7 @@ export interface ProjectMeta {
   /** Git HEAD SHA at install time — used for staleness detection */
   commitSha?: string;
   /** How the UISchema was obtained */
-  schemaSource?: 'registry' | 'llm' | 'cache';
+  schemaSource?: 'registry' | 'llm' | 'cache' | 'catalog';
   /** Broad project shape detected after cloning. */
   projectType?: 'cli' | 'web-app';
   /** How the project is executed. */
@@ -513,6 +541,7 @@ export interface ProjectMeta {
 }
 
 export interface InstallProgressEvent {
+  needsAttention?: boolean;
   projectId: string;
   stage: InstallStage;
   message: string;
@@ -700,6 +729,8 @@ export interface FolderRunResponse {
   runId?: string;
   action?: FolderAction;
   error?: string;
+  /** The person said no when CLUI asked. */
+  canceled?: boolean;
 }
 
 export interface FolderRunLogEvent {
@@ -756,6 +787,7 @@ export interface WorkflowAddRequest {
 }
 
 export interface WorkflowAddResponse {
+  workflowId?: string;
   ok: boolean;
   schema?: UISchema;
   infeasible?: string;
@@ -879,6 +911,7 @@ export interface ErrorRecord {
 }
 
 export interface ErrorLogGetResponse {
+  runtime: { version: string; platform: string; arch: string };
   records: ErrorRecord[];
   /** Absolute path to the log file — so user can open it in Finder */
   logPath: string;

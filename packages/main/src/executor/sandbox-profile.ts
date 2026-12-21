@@ -127,6 +127,8 @@ function subpaths(dirs: string[]): string {
 /**
  * Seatbelt profile for a sealed run. Everything else is allowed, but:
  *   - no network, unless `network` is set;
+ *     (even then, no local sockets outside the run's own folders);
+ *   - no signals to processes outside the run, and no clipboard;
  *   - no getting another app to act outside the sandbox: LaunchServices
  *     (`open`) is denied, and so is starting the scripting tools that send
  *     Apple Events (`appleevent-send` alone does not stop them on current macOS);
@@ -142,7 +144,19 @@ export function buildSandboxProfile(policy: SandboxPolicy): string {
   return [
     '(version 1)',
     '(allow default)',
-    policy.network ? '' : '(deny network*)',
+    policy.network
+      ? [
+        // The internet, but not other programs' local sockets (Docker's would
+        // hand over the whole computer). Name lookup goes through mDNSResponder.
+        '(deny network-outbound (remote unix-socket))',
+        '(allow network-outbound (literal "/private/var/run/mDNSResponder"))',
+        writable.length > 0 ? `(allow network-outbound ${subpaths(writable)})` : '',
+      ].filter(Boolean).join('\n')
+      : '(deny network*)',
+    // Other programs may not be stopped, and the clipboard not read.
+    '(deny signal)',
+    '(allow signal (target same-sandbox))',
+    '(deny mach-lookup (global-name "com.apple.pasteboard.1"))',
     '(deny appleevent-send)',
     '(deny lsopen)',
     `(deny process-exec ${SCRIPTING_TOOLS.map((tool) => `(literal "${tool}")`).join(' ')})`,

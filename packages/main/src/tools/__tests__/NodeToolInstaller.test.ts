@@ -327,9 +327,8 @@ describe('NodeToolInstaller packages', () => {
   });
 
   it('can cancel a running npm install', async () => {
-    let nodeTools!: NodeToolInstaller;
     const { spawn } = fakeSpawn(() => { expect(nodeTools.cancel('p1')).toBe(true); });
-    nodeTools = installer({ spawn });
+    const nodeTools: NodeToolInstaller = installer({ spawn });
     await expect(nodeTools.install(TOOL, 'p1')).rejects.toThrow(/canceled/);
   });
 

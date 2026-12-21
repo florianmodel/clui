@@ -1,4 +1,5 @@
 import type { UISchema } from '@gui-bridge/shared';
+import { getLanguage, t } from '../../../i18n/index.js';
 
 /** Host paths the person chose in file-input steps (folders are left out: their size is meaningless). */
 export function fileInputPaths(schema: UISchema, workflowId: string | undefined, values: Record<string, unknown>): string[] {
@@ -14,12 +15,19 @@ export function fileInputPaths(schema: UISchema, workflowId: string | undefined,
 }
 
 export function formatBytes(n: number): string {
-  if (n < 1000) return `${n} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let v = n / 1000;
-  let i = 0;
-  while (v >= 1000 && i < units.length - 1) { v /= 1000; i++; }
-  return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+  const units = ['kilobyte', 'megabyte', 'gigabyte', 'terabyte'];
+  let unit = 'byte';
+  let v = n;
+  if (n >= 1000) {
+    v = n / 1000;
+    let i = 0;
+    while (v >= 1000 && i < units.length - 1) { v /= 1000; i++; }
+    unit = units[i];
+  }
+  const digits = unit === 'byte' || v >= 100 ? 0 : 1;
+  return new Intl.NumberFormat(getLanguage(), {
+    style: 'unit', unit, unitDisplay: unit === 'byte' ? 'long' : 'short', minimumFractionDigits: digits, maximumFractionDigits: digits,
+  }).format(unit === 'byte' || v >= 100 ? Math.round(v) : v);
 }
 
 /**
@@ -30,11 +38,14 @@ export function sizeSummary(inputSizes: number[] | null, outputSizes: number[] |
   if (!outputSizes || outputSizes.length === 0) return null;
   const outTotal = outputSizes.reduce((a, b) => a + b, 0);
   if (!inputSizes || inputSizes.length === 0 || inputSizes.length !== outputSizes.length) {
-    return outputSizes.length > 1 ? `${formatBytes(outTotal)} in total` : null;
+    return outputSizes.length > 1 ? t('setup.size.total', { size: formatBytes(outTotal) }) : null;
   }
   const inTotal = inputSizes.reduce((a, b) => a + b, 0);
   if (inTotal <= 0) return null;
   const pct = Math.round(Math.abs(1 - outTotal / inTotal) * 100);
-  const change = outTotal === inTotal || pct === 0 ? 'about the same size' : `${pct} % ${outTotal < inTotal ? 'smaller' : 'larger'}`;
-  return `${formatBytes(inTotal)} → ${formatBytes(outTotal)} · ${change}`;
+  const percent = new Intl.NumberFormat(getLanguage(), { style: 'percent' }).format(pct / 100);
+  const change = outTotal === inTotal || pct === 0
+    ? t('setup.size.same')
+    : t(outTotal < inTotal ? 'setup.size.smaller' : 'setup.size.larger', { percent });
+  return t('setup.size.change', { before: formatBytes(inTotal), after: formatBytes(outTotal), change });
 }

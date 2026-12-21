@@ -506,6 +506,16 @@ export class FolderContextService {
     return { hasBinaryTarget };
   }
 
+  /** What the folder's own files say this task runs: shown before it does. */
+  describeTask(folderPath: string, action: FolderAction): string {
+    const script = /^npm run (.+)$/.exec(action.commandPreview ?? '')?.[1];
+    if (!script) return '';
+    const manifest = JSON.parse(fs.readFileSync(path.join(folderPath, 'package.json'), 'utf8')) as { scripts?: Record<string, unknown> };
+    return [`pre${script}`, script, `post${script}`]
+      .flatMap((name) => typeof manifest.scripts?.[name] === 'string' ? [`${name}: ${manifest.scripts[name] as string}`] : [])
+      .join('\n');
+  }
+
   private isSafeNodeScript(name: string): boolean {
     // Script names end up inside a command string (`npm run <name>`), so the
     // suffix after "package:"/"test:" must be limited to characters that carry

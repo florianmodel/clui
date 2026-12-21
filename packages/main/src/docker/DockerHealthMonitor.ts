@@ -10,6 +10,9 @@ export class DockerHealthMonitor {
   }
 
   start(onStatusChange: (running: boolean, version?: string) => void): void {
+    // Each start serves a new window, which has not heard any status yet.
+    this.stop();
+    this.lastStatus = null;
     const check = async () => {
       try {
         const res = await this.docker.checkHealth();

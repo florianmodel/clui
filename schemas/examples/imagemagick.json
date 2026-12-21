@@ -65,7 +65,7 @@
         }
       ],
       "execute": {
-        "command": "convert /input/{input_file} -resize {width}x{height} /output/resized.{output_format}",
+        "command": "convert /input/input_file/{input_file} -resize {width}x{height} /output/resized.{output_format}",
         "outputDir": "/output",
         "outputPattern": "resized.*",
         "successMessage": "Image resized successfully!",
@@ -116,7 +116,7 @@
         }
       ],
       "execute": {
-        "command": "convert /input/{input_file} /output/converted.{output_format}",
+        "command": "convert /input/input_file/{input_file} /output/converted.{output_format}",
         "outputDir": "/output",
         "outputPattern": "converted.*",
         "successMessage": "Image converted successfully!",

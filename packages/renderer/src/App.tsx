@@ -1,25 +1,29 @@
-import { useState, useCallback, useEffect } from 'react';
+import { lazy, Suspense, useState, useCallback, useEffect } from 'react';
 import type {
   ExecLogEvent,
   UISchema,
   CapabilityDump,
   AnalysisProgressEvent,
   ProjectMeta,
+  ProjectInstallResponse,
   SearchResult,
   InstallProgressEvent,
 } from '@gui-bridge/shared';
 
-import { DynamicGUI } from './components/DynamicGUI/index.js';
-import { LogPanel } from './components/LogPanel.js';
-import { AnalyzePanel } from './components/AnalyzePanel/AnalyzePanel.js';
-import { ApiKeySetup } from './components/Setup/ApiKeySetup.js';
-import { AnalysisProgress } from './components/AnalysisProgress/AnalysisProgress.js';
-import { SchemaReview } from './components/SchemaReview/SchemaReview.js';
-import { ProjectBrowser, InstallProgress } from './components/ProjectBrowser/index.js';
-import { ProjectLibrary } from './components/ProjectLibrary/index.js';
-import { Settings } from './components/Settings/index.js';
-import { Onboarding } from './components/Onboarding/Onboarding.js';
 import { SimpleApp } from './components/SimpleMode/SimpleApp.js';
+
+const DynamicGUI = lazy(async () => ({ default: (await import('./components/DynamicGUI/index.js')).DynamicGUI }));
+const LogPanel = lazy(async () => ({ default: (await import('./components/LogPanel.js')).LogPanel }));
+const AnalyzePanel = lazy(async () => ({ default: (await import('./components/AnalyzePanel/AnalyzePanel.js')).AnalyzePanel }));
+const ApiKeySetup = lazy(async () => ({ default: (await import('./components/Setup/ApiKeySetup.js')).ApiKeySetup }));
+const AnalysisProgress = lazy(async () => ({ default: (await import('./components/AnalysisProgress/AnalysisProgress.js')).AnalysisProgress }));
+const SchemaReview = lazy(async () => ({ default: (await import('./components/SchemaReview/SchemaReview.js')).SchemaReview }));
+const ProjectBrowser = lazy(async () => ({ default: (await import('./components/ProjectBrowser/index.js')).ProjectBrowser }));
+const InstallProgress = lazy(async () => ({ default: (await import('./components/ProjectBrowser/index.js')).InstallProgress }));
+const ProjectLibrary = lazy(async () => ({ default: (await import('./components/ProjectLibrary/index.js')).ProjectLibrary }));
+const Settings = lazy(async () => ({ default: (await import('./components/Settings/index.js')).Settings }));
+const Onboarding = lazy(async () => ({ default: (await import('./components/Onboarding/Onboarding.js')).Onboarding }));
+
 
 // ── View state machine ────────────────────────────────────────────────────────
 
@@ -98,7 +102,7 @@ export function App() {
 
   // ── Log handlers ──────────────────────────────────────────────────────
   const handleLog = useCallback((event: ExecLogEvent) => {
-    setLogs((prev) => [...prev, event]);
+    setLogs((prev) => [...prev.slice(-999), event]);
   }, []);
 
   const handleClearLogs = useCallback(() => {
@@ -111,10 +115,15 @@ export function App() {
     window.electronAPI.config.get().then((configRes) => {
       setOnboardingDone(configRes.config.onboardingComplete === true);
       setUiMode(configRes.config.uiMode ?? 'simple');
-    });
+    }).catch(() => setOnboardingDone(false));
+  }, []);
+
+  useEffect(() => {
+    // Simple mode owns these subscriptions while it is visible.
+    if (uiMode !== 'classic') return;
     window.electronAPI.docker.checkHealth().then((res) => {
       setDockerStatus(res.ok ? 'ok' : 'error');
-    });
+    }).catch(() => setDockerStatus('error'));
 
     // Load installed projects
     refreshProjects();
@@ -126,7 +135,7 @@ export function App() {
 
     // Install progress events
     const cleanupInstall = window.electronAPI.on.installProgress((event) => {
-      setInstallEvents((prev) => [...prev, event]);
+      setInstallEvents((prev) => [...prev.slice(-999), event]);
       if (event.stage === 'complete' || event.stage === 'error') {
         setInstallComplete(true);
         refreshProjects();
@@ -145,7 +154,7 @@ export function App() {
       cleanupInstall();
       cleanupMenu();
     };
-  }, []);
+  }, [uiMode]);
 
   // ── Online/offline detection ───────────────────────────────────────────
   useEffect(() => {
@@ -173,7 +182,7 @@ export function App() {
   function refreshProjects() {
     window.electronAPI.projects.list().then((res) => {
       setInstalledProjects(res.projects);
-    });
+    }).catch(() => { /* Keep the last known list if the main process is unavailable. */ });
   }
 
   // ── Navigation ────────────────────────────────────────────────────────
@@ -190,7 +199,14 @@ export function App() {
     setProjectSchema(null);
     setProjectError(null);
 
-    const res = await window.electronAPI.projects.get({ projectId });
+    let res;
+    try {
+      res = await window.electronAPI.projects.get({ projectId });
+    } catch {
+      setProjectLoading(false);
+      setProjectError('Could not load this project. Please try again.');
+      return;
+    }
     setProjectLoading(false);
 
     if (!res.ok || !res.meta) {
@@ -240,6 +256,15 @@ export function App() {
     if (view.type === 'project' && view.projectId === projectId) {
       navigate({ type: 'browser' });
     }
+  }
+
+  async function handleRollback(projectId: string): Promise<ProjectInstallResponse> {
+    const result = await window.electronAPI.projects.rollback({ projectId });
+    if (result.ok) {
+      setView(current => current.type === 'project' && current.projectId === projectId ? { type: 'browser' } : current);
+      refreshProjects();
+    }
+    return result;
   }
 
   // ── Generate UI for project without schema ────────────────────────────
@@ -484,6 +509,7 @@ export function App() {
   }
 
   return (
+    <Suspense fallback={<div role="status">Loading…</div>}>
     <div style={styles.root}>
       {/* Onboarding overlay */}
       {!onboardingDone && (
@@ -532,6 +558,7 @@ export function App() {
           view={view}
           onNavigate={navigate}
           onUninstall={handleUninstall}
+          onRollback={handleRollback}
           onOpenFolder={(id) => window.electronAPI.projects.openFolder(id)}
           onGenerateUi={handleGenerateUi}
         />
@@ -549,6 +576,7 @@ export function App() {
         )}
       </div>
     </div>
+    </Suspense>
   );
 }
 

@@ -1,14 +1,43 @@
+import { executionProblems, PLACEHOLDER_PATTERN, STEP_ID_PATTERN } from '@gui-bridge/shared';
 import type { ExecutionConfig, NumberScale, UISchema } from '@gui-bridge/shared';
 
 const DANGEROUS_ARGV_OPERATORS = /(?:^|[\s;])(?:rm\s|mv\s|cp\s|sudo\s|curl\s|wget\s|bash\s|sh\s|eval\s|exec\s|dd\s)|[`]|(?<!\{)\$\(|(?:&&|\|\||\bssh\b|\bscp\b)/;
 const DANGEROUS_SHELL_OPERATORS = /(?:^|[\s;])(?:rm\s|mv\s|cp\s|sudo\s|curl\s|wget\s|bash\s|eval\s|exec\s|dd\s|mkfs\s|chmod\s|chown\s)|[`]|(?<!\{)\$\(|(?:&&|\|\||\bssh\b|\bscp\b)/;
 
 /**
+ * Forms the two expressions above miss. Quotes and backslashes are removed
+ * first, so `"rm" -rf` and `r\\m` read like `rm`. This is a prompt for extra
+ * consent, not a boundary: the sandbox is, and where there is none every
+ * model-written job asks (see runNeedsConsent).
+ */
+const DANGEROUS_FORMS = [
+  // A command by its path, or after a pipe, bracket or `&`.
+  /(?:^|[\s;|&(])(?:[^\s;|&(]*\/)?(?:rm|rmdir|unlink|shred|truncate|mv|sudo|doas|curl|wget|dd|mkfs\S*|chmod|chown|launchctl|crontab)\s/,
+  // Starting a shell, or feeding one.
+  /(?:^|[\s;|&(])(?:[^\s;|&(]*\/)?(?:ba|z|da|k|c|tc|fi)?sh(?:\s+-|\s+\S*\.sh\b)/,
+  /\|\s*(?:\S*\/)?(?:(?:ba|z|da|k|c|tc|fi)?sh|python[\d.]*|perl|ruby|node|php)(?:\s|$|[;|&)])/,
+  // Program text on the command line.
+  /(?:^|[\s;|&(/])(?:python[\d.]*|perl|ruby|node|nodejs|deno|bun|php|lua|osascript)\s+(?:-\S+\s+)*(?:-[a-zA-Z]*[ceErp]|--eval|--print|eval)(?:\s|=|$)/,
+  // find's own ways to delete or run something.
+  /(?:^|[\s;|&(/])find\s[^;|]*\s-(?:delete|exec|execdir|ok|okdir)\b/,
+  /(?:^|[\s;|&(/])xargs\s/,
+];
+
+function isDangerousCommand(text: string, operators: RegExp): boolean {
+  const plain = text.replace(/["'\\]/g, '');
+  return operators.test(text) || DANGEROUS_FORMS.some((form) => form.test(plain));
+}
+
+/**
  * Step ids become filesystem path segments (/input/<id>) and shell flag
  * fragments (--<id>). Restrict them to a conservative charset so a hostile
  * schema can never traverse paths or break out of quoting.
  */
-export const STEP_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+export { STEP_ID_PATTERN };
+
+export class UnsupportedTaskError extends Error {
+  constructor() { super('No workflows for the requested task.'); }
+}
 
 export class SchemaValidator {
   /**
@@ -49,6 +78,7 @@ export class SchemaValidator {
       throw new Error(`Failed to parse LLM response as JSON: ${e instanceof Error ? e.message : String(e)}`);
     }
 
+    if (Array.isArray(schema?.workflows) && !schema.workflows.length) throw new UnsupportedTaskError();
     const warnings = this.validate(schema);
     return { schema, warnings };
   }
@@ -61,16 +91,21 @@ export class SchemaValidator {
     const warnings: string[] = [];
 
     if (!schema.projectId) throw new Error('Missing projectId in generated schema');
-    if (!schema.workflows?.length) throw new Error('No workflows in generated schema');
+    if (!Array.isArray(schema.workflows) || !schema.workflows.length) throw new Error('No workflows in generated schema');
 
+    const ids = new Set<string>();
     for (const workflow of schema.workflows) {
-      if (!workflow.id || !workflow.name) {
+      if (typeof workflow.id !== 'string' || typeof workflow.name !== 'string' || !workflow.id || !workflow.name) {
         throw new Error(`Workflow missing id or name: ${JSON.stringify(workflow)}`);
       }
+      if (ids.has(workflow.id)) throw new Error('Duplicate workflow id.');
+      ids.add(workflow.id);
+      if (!Array.isArray(workflow.steps)) throw new Error('A workflow needs a list of steps.');
       const execution = this.validateExecution(workflow.id, workflow.execute, workflow.steps, warnings);
 
       const steps = workflow.steps ?? [];
       const stepIds = new Set(steps.map(s => s.id));
+      if (stepIds.size !== steps.length) throw new Error('Duplicate step id.');
       const placeholderNames = this.extractPlaceholders(execution);
       const badPlaceholders = placeholderNames.filter(name => !stepIds.has(name));
 
@@ -86,29 +121,16 @@ export class SchemaValidator {
         }
       }
 
-      const executionText = this.executionText(execution);
-
-      for (const step of steps) {
-        if (step.type === 'file_input' && step.multiple) {
-          if (executionText.includes(`/input/{${step.id}}`) || executionText.includes(`/input/${step.id}`)) {
-            warnings.push(`Workflow "${workflow.id}" step "${step.id}": multi-file input must use /input/${step.id} as a directory, not a file path`);
-          }
-        }
-
-        if (step.type === 'directory_input') {
-          if (executionText.includes(`{${step.id}}`) && !executionText.includes(`/input/${step.id}`)) {
-            warnings.push(`Workflow "${workflow.id}" step "${step.id}": directory input should reference /input/${step.id}`);
-          }
-        }
-      }
-
       // Validate individual steps
       for (const step of steps) {
         if (!step.id || !step.label || !step.type) {
           throw new Error(`Step missing required fields: ${JSON.stringify(step)}`);
         }
-        if (!STEP_ID_PATTERN.test(step.id)) {
+        if (typeof step.id !== 'string' || !STEP_ID_PATTERN.test(step.id)) {
           throw new Error(`Workflow "${workflow.id}" step "${step.id}": step ids may only contain letters, digits, underscores, and hyphens (max 64 chars)`);
+        }
+        if (!['text_input', 'textarea', 'file_input', 'directory_input', 'toggle', 'checkbox', 'dropdown', 'radio', 'number'].includes(step.type)) {
+          throw new Error('Unsupported step type.');
         }
         if ((step.type === 'dropdown' || step.type === 'radio') &&
             (!step.options || step.options.length === 0)) {
@@ -123,9 +145,18 @@ export class SchemaValidator {
           }
         }
       }
+      for (const issue of executionProblems(workflow)) warnings.push(`Workflow "${workflow.id}": ${issue}`);
     }
 
     return warnings;
+  }
+
+  /** Only a fully bound, safe setup may replace an existing one. */
+  validateForStorage(schema: UISchema): void {
+    this.validate(schema);
+    if (this.findDangerousWorkflowIds(schema).length) throw new Error('This setup uses commands CLUI will not save.');
+    const problems = schema.workflows.flatMap(executionProblems);
+    if (problems.length) throw new Error(problems.join(' '));
   }
 
   /**
@@ -139,14 +170,14 @@ export class SchemaValidator {
     for (const workflow of schema.workflows) {
       const execution = workflow.execute;
       if (!execution) continue;
-      if (typeof execution.shellScript === 'string' && DANGEROUS_SHELL_OPERATORS.test(execution.shellScript)) {
+      if (typeof execution.shellScript === 'string' && isDangerousCommand(execution.shellScript, DANGEROUS_SHELL_OPERATORS)) {
         dangerous.push(workflow.id);
         continue;
       }
       const argvText = [execution.executable, ...(execution.args ?? []), execution.command]
         .filter((value): value is string => typeof value === 'string' && value.length > 0)
         .join(' ');
-      if (argvText && DANGEROUS_ARGV_OPERATORS.test(argvText)) {
+      if (argvText && isDangerousCommand(argvText, DANGEROUS_ARGV_OPERATORS)) {
         dangerous.push(workflow.id);
       }
     }
@@ -161,6 +192,23 @@ export class SchemaValidator {
   ): ExecutionConfig {
     if (!execute) {
       throw new Error(`Workflow "${workflowId}" missing execute block`);
+    }
+
+    if (execute.args !== undefined && (!Array.isArray(execute.args) || execute.args.some(arg => typeof arg !== 'string' || arg.includes('\0')))) {
+      throw new Error('Command arguments must be strings.');
+    }
+    if (execute.result !== undefined && execute.result !== 'files' && execute.result !== 'stdout') throw new Error('Unknown result type.');
+    if (execute.result === 'stdout' && (execute.outputChecks || execute.outputPattern)) throw new Error('A report cannot require file checks.');
+    const pattern = execute.outputPattern;
+    if (pattern !== undefined && (typeof pattern !== 'string' || !pattern || pattern.length > 256 ||
+        pattern.startsWith('/') || pattern.includes('\\') || pattern.split('/').some(part => part === '.' || part === '..') ||
+        /[\[\]{}]/.test(pattern.replace(PLACEHOLDER_PATTERN, '*')))) throw new Error('Invalid output file pattern.');
+    const checks = execute.outputChecks;
+    if (checks !== undefined && (!checks || typeof checks !== 'object' || Array.isArray(checks) ||
+        (checks.minBytes !== undefined && (!Number.isSafeInteger(checks.minBytes) || checks.minBytes < 0)) ||
+        (checks.magicHex !== undefined && (typeof checks.magicHex !== 'string' || !/^(?:[a-f0-9]{2}){1,64}$/i.test(checks.magicHex))) ||
+        (checks.perInput !== undefined && !steps.some(step => step.id === checks.perInput && step.type === 'file_input')))) {
+      throw new Error('Invalid output checks.');
     }
 
     const hasShell = typeof execute.shellScript === 'string' && execute.shellScript.trim().length > 0;
@@ -191,7 +239,7 @@ export class SchemaValidator {
     };
 
     if (hasShell) {
-      if (DANGEROUS_SHELL_OPERATORS.test(normalized.shellScript!)) {
+      if (isDangerousCommand(normalized.shellScript!, DANGEROUS_SHELL_OPERATORS)) {
         warnings.push(`Workflow "${workflowId}": shellScript contains potentially dangerous shell constructs`);
       }
 
@@ -203,7 +251,7 @@ export class SchemaValidator {
       const argvText = [normalized.executable, ...(normalized.args ?? []), normalized.command]
         .filter((value): value is string => typeof value === 'string' && value.length > 0)
         .join(' ');
-      if (argvText && DANGEROUS_ARGV_OPERATORS.test(argvText)) {
+      if (argvText && isDangerousCommand(argvText, DANGEROUS_ARGV_OPERATORS)) {
         warnings.push(`Workflow "${workflowId}": execution contains potentially dangerous shell constructs`);
       }
     }
@@ -218,7 +266,7 @@ export class SchemaValidator {
   }
 
   private extractPlaceholders(execute: ExecutionConfig): string[] {
-    return Array.from(this.executionText(execute).matchAll(/\{(\w+)(?:\.stem)?\}/g), (match) => match[1]);
+    return Array.from(this.executionText(execute).matchAll(PLACEHOLDER_PATTERN), (match) => match[1]);
   }
 
   private repairExecutionPlaceholders(execute: ExecutionConfig, steps: UISchema['workflows'][number]['steps']): ExecutionConfig {
@@ -232,7 +280,7 @@ export class SchemaValidator {
 
     const replaceText = (text: string | undefined): string | undefined => {
       if (!text) return text;
-      return text.replace(/\{(\w+)(\.stem)?\}/g, (match, rawId, stem = '') => {
+      return text.replace(PLACEHOLDER_PATTERN, (match, rawId, stem = '') => {
         const matches = aliases.get(this.normalizeStepToken(rawId)) ?? [];
         return matches.length === 1 ? `{${matches[0]}${stem}}` : match;
       });
@@ -265,7 +313,11 @@ export function sanitizeNumberScale(step: { type: string; min?: number; max?: nu
   const input = raw as Record<string, unknown>;
   const label = (value: unknown): string | undefined => {
     if (typeof value !== 'string') return undefined;
-    const text = value.replace(/[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '').trim();
+    const text = Array.from(value).filter((character) => {
+      const codePoint = character.codePointAt(0)!;
+      return !(codePoint <= 0x1f || codePoint === 0x7f || codePoint === 0x200e || codePoint === 0x200f ||
+        (codePoint >= 0x202a && codePoint <= 0x202e) || (codePoint >= 0x2066 && codePoint <= 0x2069));
+    }).join('').trim();
     return text ? Array.from(text).slice(0, SCALE_LABEL_MAX).join('') : undefined;
   };
   const scale: NumberScale = {};

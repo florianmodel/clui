@@ -50,7 +50,7 @@
         }
       ],
       "execute": {
-        "command": "ffmpeg -i /input/{input_file} -preset {quality} -y /output/output.{output_format}",
+        "command": "ffmpeg -i /input/input_file/{input_file} -preset {quality} -y /output/output.{output_format}",
         "outputDir": "/output",
         "outputPattern": "output.*",
         "successMessage": "Your video has been converted!",
@@ -99,7 +99,7 @@
         }
       ],
       "execute": {
-        "command": "ffmpeg -i /input/{input_file} -vn -ab {bitrate} -y /output/audio.{audio_format}",
+        "command": "ffmpeg -i /input/input_file/{input_file} -vn -ab {bitrate} -y /output/audio.{audio_format}",
         "outputDir": "/output",
         "outputPattern": "audio.*",
         "successMessage": "Audio extracted successfully!",

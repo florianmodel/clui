@@ -1,17 +1,20 @@
-import { describeExecution, type UISchema, type Workflow } from '@gui-bridge/shared';
+import { unsupportedInput, describeExecution, type UISchema, type Workflow } from '@gui-bridge/shared';
 import { SchemaValidator } from './SchemaValidator.js';
 import { buildDiagnosePrompt } from './prompts/diagnose-error.js';
 import { buildFixCommandPrompt } from './prompts/fix-command.js';
 import { TOKEN_LIMITS } from './models.js';
+import { diagnosticSignals, isDiagnosticSignal, redactCommandTemplate } from '../diagnostics.js';
 
 /** The slice of an LLM client the repair needs. */
 export interface RawCompletionClient {
-  rawComplete(prompt: string, maxTokens?: number): Promise<string>;
+  rawComplete(prompt: string, maxTokens?: number, timeoutMs?: number, signal?: AbortSignal): Promise<string>;
 }
 
 export interface RepairRequest {
+  signal?: AbortSignal;
   workflow: Workflow;
-  failedCommand: string;
+  /** Resolved commands and form values are local-only. */
+  failedCommand?: string;
   errorOutput: string;
   inputValues?: Record<string, unknown>;
 }
@@ -75,21 +78,31 @@ function extractJson(text: string): string | null {
  */
 export async function repairWorkflow(llm: RawCompletionClient, req: RepairRequest): Promise<RepairResult> {
   try {
-    let diagnosis: { errorClass: string; shortReason: string; relevantLine?: string | null } | undefined;
+    if (unsupportedInput(req.errorOutput)) return { ok: false, error: 'Unsupported input format.' };
+    const preflightProblems = checkWorkflowIsSound(req.workflow);
+    if (preflightProblems.length > 0) return { ok: false, error: 'Auto-fix requires a valid workflow.' };
+
+    const template = redactCommandTemplate(describeExecution(req.workflow));
+    const signals = diagnosticSignals(req.errorOutput);
+    let diagnosis: RepairResult['diagnosis'];
     try {
-      const text = await llm.rawComplete(buildDiagnosePrompt(req.errorOutput, req.failedCommand), TOKEN_LIMITS.diagnosis);
+      const text = await llm.rawComplete(buildDiagnosePrompt(template, signals), TOKEN_LIMITS.diagnosis, 60_000, req.signal);
       const json = extractJson(text);
       if (json) {
-        const parsed = JSON.parse(json) as { errorClass: string; shortReason: string; relevantLine?: string | null };
-        if (parsed.errorClass && parsed.shortReason) diagnosis = parsed;
+        const { errorClass, shortReason } = JSON.parse(json) as Partial<NonNullable<RepairResult['diagnosis']>>;
+        if (typeof errorClass === 'string' && typeof shortReason === 'string') {
+          diagnosis = {
+            errorClass: isDiagnosticSignal(errorClass) || errorClass === 'multi-file-wrong' ? errorClass : 'unknown',
+            shortReason: redactCommandTemplate(shortReason).slice(0, 240),
+          };
+        }
       }
     } catch {
       // Diagnosis is best-effort.
     }
 
-    const text = await llm.rawComplete(
-      buildFixCommandPrompt(req.workflow, req.failedCommand, req.errorOutput, req.inputValues, diagnosis),
-    );
+    req.signal?.throwIfAborted();
+    const text = await llm.rawComplete(buildFixCommandPrompt(req.workflow, template, signals, diagnosis?.errorClass), undefined, 60_000, req.signal);
     const json = extractJson(text);
     if (!json) return { ok: false, error: 'Auto-fix: LLM returned no JSON object. Try again or check your API key.' };
 
@@ -128,7 +141,7 @@ export async function repairWorkflow(llm: RawCompletionClient, req: RepairReques
       workflow: updated,
       execute: { executable: updated.execute.executable, args: updated.execute.args, shellScript: updated.execute.shellScript },
       explanation: parsed.explanation,
-      diagnosis: diagnosis ? { errorClass: diagnosis.errorClass, shortReason: diagnosis.shortReason } : undefined,
+      diagnosis,
     };
   } catch (err: unknown) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };

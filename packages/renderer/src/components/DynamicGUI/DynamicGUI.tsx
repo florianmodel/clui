@@ -91,7 +91,7 @@ export function DynamicGUI({ schema, onLog, onClearLogs, dockerStatus, projectId
       onSchemaImproved?.(res.schema);
       // Switch to the newly added workflow tab
       const newWf = res.schema.workflows[res.schema.workflows.length - 1];
-      if (newWf) setActiveWorkflowId(newWf.id);
+      if (newWf) setActiveWorkflowId(res.workflowId ?? newWf.id);
     } else {
       setAddStatus('error');
       setAddMessage(res.error ?? 'Failed to generate workflow.');

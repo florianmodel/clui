@@ -33,12 +33,22 @@ export class UtteranceDetector {
     this.threshold = options.threshold ?? 0.02;
     this.noiseMultiplier = options.noiseMultiplier ?? 3;
     this.onsetMs = options.onsetMs ?? 120;
-    this.silenceMs = options.silenceMs ?? 900;
+    // People pause to think mid-sentence; a short pause must not cut them off.
+    this.silenceMs = options.silenceMs ?? 1600;
     this.minSpeechMs = options.minSpeechMs ?? 250;
   }
 
   get speaking(): boolean {
     return this.speechStart !== null;
+  }
+
+  get startedAt(): number | null {
+    return this.speechStart;
+  }
+
+  /** Includes possible speech whose onset is still being confirmed. */
+  get detectingSpeech(): boolean {
+    return this.loudSince !== null;
   }
 
   reset(): void {
@@ -48,9 +58,9 @@ export class UtteranceDetector {
   }
 
   /** Treat speech as already under way (used when the person interrupts the assistant). */
-  beginSpeech(now: number): void {
-    this.loudSince = now;
-    this.speechStart = now;
+  beginSpeech(now: number, onset = now): void {
+    this.loudSince = onset;
+    this.speechStart = onset;
     this.lastLoud = now;
   }
 

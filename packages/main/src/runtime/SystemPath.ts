@@ -82,13 +82,17 @@ export function executableSearchPath(basePath = process.env.PATH ?? ''): string 
 }
 
 export function resolveExecutable(binary: string, searchPath = executableSearchPath()): string {
-  for (const directory of searchPath.split(path.delimiter)) {
-    const candidate = path.join(directory, process.platform === 'win32' ? `${binary}.cmd` : binary);
-    try {
-      fs.accessSync(candidate, process.platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK);
-      return candidate;
-    } catch {
-      // Keep searching.
+  const names = process.platform === 'win32' && !/\.(?:exe|cmd)$/i.test(binary)
+    ? [`${binary}.exe`, `${binary}.cmd`] : [binary];
+  for (const directory of searchPath.split(path.delimiter).filter(Boolean)) {
+    for (const name of names) {
+      const candidate = path.join(directory, name);
+      try {
+        fs.accessSync(candidate, process.platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK);
+        if (fs.statSync(candidate).isFile()) return candidate;
+      } catch {
+        // Keep searching.
+      }
     }
   }
   if (binary !== 'npm' && binary !== 'node' && binary !== 'npx') {

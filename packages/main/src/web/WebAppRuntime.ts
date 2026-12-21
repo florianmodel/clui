@@ -7,12 +7,26 @@ import { executableEnvironment, resolveExecutable } from '../runtime/SystemPath.
 
 interface RunningApp {
   process: ChildProcess;
+  ready: Promise<string>;
   url: string;
+  startup: AbortController;
 }
 
 interface ActiveInstall {
   process: ChildProcess;
   cancel: () => void;
+}
+
+function terminateProcessTree(child: ChildProcess): void {
+  if (process.platform !== 'win32' && child.pid) {
+    try {
+      process.kill(-child.pid, 'SIGTERM');
+      return;
+    } catch {
+      // The process group may already have exited.
+    }
+  }
+  child.kill('SIGTERM');
 }
 
 export class WebAppRuntime {
@@ -56,12 +70,16 @@ export class WebAppRuntime {
 
   async launch(projectId: string, repoDir: string, definition: WebAppDefinition): Promise<string> {
     const existing = this.running.get(projectId);
-    if (existing && existing.process.exitCode === null) return existing.url;
+    if (existing) return existing.ready;
 
     const port = await this.reservePort();
+    const pending = this.running.get(projectId);
+    if (pending) return pending.ready;
     const url = `http://127.0.0.1:${port}`;
     const args = ['run', definition.startScript];
-    if (definition.framework === 'vite') {
+    if (definition.framework === 'next') {
+      args.push('--', '--hostname', '127.0.0.1', '--port', String(port));
+    } else if (['vite', 'astro', 'nuxt', '@angular/core', '@sveltejs/kit'].includes(definition.framework ?? '')) {
       args.push('--', '--host', '127.0.0.1', '--port', String(port));
     }
 
@@ -73,26 +91,39 @@ export class WebAppRuntime {
         HOST: '127.0.0.1',
         PORT: String(port),
       }),
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: 'ignore',
+      detached: process.platform !== 'win32',
     });
-    this.running.set(projectId, { process: child, url });
-    child.once('exit', () => this.running.delete(projectId));
+    const startup = new AbortController();
+    const stopIfCurrent = () => {
+      if (this.running.get(projectId)?.process === child) this.stop(projectId);
+    };
+    child.once('error', (error) => startup.abort(error));
+    child.once('exit', (code, signal) => {
+      startup.abort(new Error(`The local web app stopped (exit code or signal: ${code ?? signal}).`));
+      stopIfCurrent();
+    });
+    const ready = this.waitUntilReady(url, startup.signal)
+      .then(() => url)
+      .catch((error: unknown) => {
+        stopIfCurrent();
+        throw error;
+      });
+    this.running.set(projectId, { process: child, ready, startup, url });
+    return ready;
+  }
 
-    try {
-      await this.waitUntilReady(url, child);
-      return url;
-    } catch (error) {
-      child.kill();
-      this.running.delete(projectId);
-      throw error;
-    }
+  ownsUrl(projectId: string, url: string): boolean {
+    const running = this.running.get(projectId);
+    return !!running && !running.startup.signal.aborted && running.url === url;
   }
 
   stop(projectId: string): void {
     const running = this.running.get(projectId);
     if (!running) return;
-    running.process.kill();
     this.running.delete(projectId);
+    running.startup.abort(new Error('The local web app was stopped.'));
+    terminateProcessTree(running.process);
   }
 
   stopAll(): void {
@@ -120,14 +151,7 @@ export class WebAppRuntime {
       let idleTimer: ReturnType<typeof setTimeout> | undefined;
       let successTimer: ReturnType<typeof setTimeout> | undefined;
 
-      const terminate = () => {
-        try {
-          if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGTERM');
-          else child.kill('SIGTERM');
-        } catch {
-          child.kill('SIGTERM');
-        }
-      };
+      const terminate = () => terminateProcessTree(child);
       const cleanup = () => {
         clearTimeout(totalTimer);
         if (idleTimer) clearTimeout(idleTimer);
@@ -206,14 +230,20 @@ export class WebAppRuntime {
     });
   }
 
-  private async waitUntilReady(url: string, child: ChildProcess): Promise<void> {
+  private async waitUntilReady(url: string, signal: AbortSignal): Promise<void> {
     const deadline = Date.now() + 90_000;
     while (Date.now() < deadline) {
-      if (child.exitCode !== null) throw new Error(`The local web app stopped during startup (exit code ${child.exitCode}).`);
+      signal.throwIfAborted();
       try {
-        const response = await fetch(url, { signal: AbortSignal.timeout(1_500) });
-        if (response.ok || response.status < 500) return;
+        const response = await fetch(url, {
+          redirect: 'manual',
+          signal: AbortSignal.any([signal, AbortSignal.timeout(1_500)]),
+        });
+        if (response.body) void response.body.cancel().catch(() => undefined);
+        signal.throwIfAborted();
+        if (response.status < 500) return;
       } catch {
+        signal.throwIfAborted();
         // The server is still starting.
       }
       await new Promise((resolve) => setTimeout(resolve, 300));

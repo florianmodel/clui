@@ -12,6 +12,7 @@ import { IPCChannel } from '@gui-bridge/shared';
 import type { DockerStatusEvent } from '@gui-bridge/shared';
 import { DockerHealthMonitor } from './docker/DockerHealthMonitor.js';
 import { getUserDataDir } from './paths.js';
+import { errorLogger } from './ErrorLogger.js';
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
 
@@ -19,9 +20,13 @@ const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
 // Electron's own bundle runs, so name the app here: menus, About, and the
 // userData folder ("CLUI", the same folder the packaged app uses).
 app.setName('CLUI');
+// Development runs Electron's own bundle: keep its version out of About.
+app.setAboutPanelOptions({ applicationName: 'CLUI', applicationVersion: app.getVersion(), version: '' });
 const healthMonitor = new DockerHealthMonitor();
 
 let mainWindow: BrowserWindow | null = null;
+/** Stops runs, folder tasks, installs and web apps. Set once the handlers exist. */
+let stopEverything: (() => Promise<void>) | null = null;
 
 function getWindow(): BrowserWindow | null {
   return mainWindow;
@@ -93,20 +98,25 @@ function createWindow(): void {
   // Save window bounds on close
   mainWindow.on('close', () => {
     if (mainWindow) {
-      const bounds = mainWindow.getBounds();
-      configManager.setConfig({
-        window: {
-          width: bounds.width,
-          height: bounds.height,
-          x: bounds.x,
-          y: bounds.y,
-        },
-      });
+      const { width, height, x, y } = mainWindow.getBounds();
+      // Not worth keeping the window open for: the settings file may be unreadable.
+      try { configManager.setConfig({ window: { width, height, x, y } }); } catch { /* keep the old size */ }
     }
   });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+  });
+}
+
+/** Tell the window whether Docker runs, for as long as there is a window. */
+function watchDocker(): void {
+  healthMonitor.start((running, version) => {
+    const win = getWindow();
+    if (win && !win.isDestroyed()) {
+      const event: DockerStatusEvent = { running, version };
+      win.webContents.send(IPCChannel.DOCKER_STATUS, event);
+    }
   });
 }
 
@@ -152,7 +162,23 @@ function removeLegacyConfig(oldDir: string): void {
   }
 }
 
+// One CLUI at a time: opening it again brings the existing window forward.
+// (The lock is per data folder, so a test copy with its own folder still runs.)
+const isFirstInstance = app.requestSingleInstanceLock();
+if (!isFirstInstance) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    const win = getWindow();
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
+}
+
 app.whenReady().then(() => {
+  if (!isFirstInstance) return;
   // Development only: show CLUI's icon in the Dock instead of Electron's.
   if (isDev && process.platform === 'darwin') {
     const devIcon = path.join(app.getAppPath(), 'build', 'icon.png');
@@ -160,27 +186,39 @@ app.whenReady().then(() => {
   }
 
   migrateOldDataIfNeeded();
-  registerIpcHandlers(getWindow);
+  void errorLogger.getAll();
+  stopEverything = registerIpcHandlers(getWindow);
   registerAssistantHandlers(getWindow);
   registerOpenRouterAuthHandlers(getWindow);
   buildAppMenu(getWindow);
   createWindow();
 
-  // Start continuous Docker health monitoring
-  healthMonitor.start((running, version) => {
-    const win = getWindow();
-    if (win && !win.isDestroyed()) {
-      const event: DockerStatusEvent = { running, version };
-      win.webContents.send(IPCChannel.DOCKER_STATUS, event);
-    }
-  });
+  watchDocker();
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (BrowserWindow.getAllWindows().length > 0) return;
+    createWindow();
+    watchDocker();
   });
 });
 
 app.on('window-all-closed', () => {
   healthMonitor.stop();
   if (process.platform !== 'darwin') app.quit();
+});
+
+// Programs CLUI started must not outlive it. Give them a moment to stop, then
+// quit in any case.
+const QUIT_GRACE_MS = 3_000;
+app.on('will-quit', (event) => {
+  const stop = stopEverything;
+  if (!stop) return;
+  stopEverything = null;
+  event.preventDefault();
+  // exit(), not quit(): the windows are closed and saved by now, and a second
+  // quit() after holding this event back is ignored, so CLUI would never end.
+  void Promise.race([
+    stop().catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, QUIT_GRACE_MS)),
+  ]).finally(() => app.exit());
 });

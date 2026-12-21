@@ -1,5 +1,6 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import Anthropic from '@anthropic-ai/sdk';
-import type { CapabilityDump, ExecutionConfig, UISchema } from '@gui-bridge/shared';
+import type { AppLanguage, CapabilityDump, ExecutionConfig, UISchema } from '@gui-bridge/shared';
 import { buildSchemaGenerationPrompt, buildRefinementPrompt, buildRepairPrompt } from './prompts/generate-schema.js';
 import { SchemaValidator } from './SchemaValidator.js';
 import { MODELS, TOKEN_LIMITS } from './models.js';
@@ -10,12 +11,13 @@ export interface GenerateOptions {
 }
 
 export interface ILLMClient {
-  generateUISchema(dump: CapabilityDump, dockerImage: string, options?: GenerateOptions): Promise<{ schema: UISchema; warnings: string[] }>;
+  generateUISchema(dump: CapabilityDump, dockerImage: string, options?: GenerateOptions, signal?: AbortSignal): Promise<{ schema: UISchema; warnings: string[] }>;
   refineUISchema(
     currentSchema: UISchema,
     dump: CapabilityDump,
     dockerImage: string,
     feedback?: string,
+    signal?: AbortSignal,
   ): Promise<UISchema>;
 }
 
@@ -26,19 +28,21 @@ export class LLMClient implements ILLMClient {
   private static readonly MODEL = MODELS.anthropic;
   private static readonly MAX_TOKENS = TOKEN_LIMITS.schemaGeneration;
 
-  constructor(apiKey: string) {
+  constructor(apiKey: string, private readonly language: AppLanguage = 'en') {
     this.client = new Anthropic({ apiKey });
   }
 
-  async generateUISchema(dump: CapabilityDump, dockerImage: string, options?: GenerateOptions): Promise<{ schema: UISchema; warnings: string[] }> {
-    const userPrompt = buildSchemaGenerationPrompt(dump, dockerImage, options);
+  async generateUISchema(dump: CapabilityDump, dockerImage: string, options?: GenerateOptions, signal?: AbortSignal): Promise<{ schema: UISchema; warnings: string[] }> {
+    signal?.throwIfAborted();
+    const userPrompt = buildSchemaGenerationPrompt(dump, dockerImage, { ...options, language: this.language });
 
     // Turn 1: generate initial schema
     const response = await this.client.messages.create({
       model: LLMClient.MODEL,
       max_tokens: LLMClient.MAX_TOKENS,
       messages: [{ role: 'user', content: userPrompt }],
-    });
+    }, { signal, timeout: 60_000, maxRetries: 0 });
+    signal?.throwIfAborted();
 
     const turn1Text = response.content
       .filter((block): block is Anthropic.TextBlock => block.type === 'text')
@@ -63,7 +67,8 @@ export class LLMClient implements ILLMClient {
             { role: 'assistant', content: turn1Text },
             { role: 'user', content: repairPrompt },
           ],
-        });
+        }, { signal, timeout: 60_000, maxRetries: 0 });
+        signal?.throwIfAborted();
 
         const turn2Text = repairResponse.content
           .filter((block): block is Anthropic.TextBlock => block.type === 'text')
@@ -74,6 +79,7 @@ export class LLMClient implements ILLMClient {
         repairedSchema.dockerImage = dockerImage;
         return { schema: repairedSchema, warnings: remainingWarnings };
       } catch {
+        signal?.throwIfAborted();
         // If repair fails, return the original schema with warnings
         schema.dockerImage = dockerImage;
         return { schema, warnings };
@@ -89,12 +95,15 @@ export class LLMClient implements ILLMClient {
     dump: CapabilityDump,
     dockerImage: string,
     feedback?: string,
+    signal?: AbortSignal,
   ): Promise<UISchema> {
+    signal?.throwIfAborted();
     const response = await this.client.messages.create({
       model: LLMClient.MODEL,
       max_tokens: LLMClient.MAX_TOKENS,
-      messages: [{ role: 'user', content: buildRefinementPrompt(currentSchema, dump, feedback) }],
-    });
+      messages: [{ role: 'user', content: buildRefinementPrompt(currentSchema, dump, feedback, this.language) }],
+    }, { signal, timeout: 60_000, maxRetries: 0 });
+    signal?.throwIfAborted();
 
     const text = response.content
       .filter((block): block is Anthropic.TextBlock => block.type === 'text')
@@ -114,12 +123,12 @@ export class LLMClient implements ILLMClient {
    * Send a raw prompt and return the response text as-is.
    * Used for autofix (returns simple JSON, not a UISchema).
    */
-  async rawComplete(prompt: string, maxTokens?: number): Promise<string> {
+  async rawComplete(prompt: string, maxTokens?: number, timeout = 60_000, signal?: AbortSignal): Promise<string> {
     const response = await this.client.messages.create({
       model: LLMClient.MODEL,
       max_tokens: maxTokens ?? TOKEN_LIMITS.commandFix,
       messages: [{ role: 'user', content: prompt }],
-    });
+    }, { signal, timeout, maxRetries: 0 });
 
     return response.content
       .filter((block): block is Anthropic.TextBlock => block.type === 'text')
@@ -146,9 +155,9 @@ export class LLMClient implements ILLMClient {
 
 /** Mock LLM client that returns a basic schema without calling the API. */
 export class MockLLMClient implements ILLMClient {
-  async generateUISchema(dump: CapabilityDump, dockerImage: string, options?: GenerateOptions): Promise<{ schema: UISchema; warnings: string[] }> {
+  async generateUISchema(dump: CapabilityDump, dockerImage: string, _options?: GenerateOptions, signal?: AbortSignal): Promise<{ schema: UISchema; warnings: string[] }> {
     // Simulate a short delay
-    await new Promise(resolve => setTimeout(resolve, 800));
+    await delay(800, undefined, { signal });
 
     const toolName = this.getToolName(dump);
     const projectId = toolName.toLowerCase().replace(/[_\s]/g, '-');
@@ -187,9 +196,10 @@ export class MockLLMClient implements ILLMClient {
     dump: CapabilityDump,
     dockerImage: string,
     _feedback?: string, // intentionally ignored in mock mode — always regenerates from scratch
+    signal?: AbortSignal,
   ): Promise<UISchema> {
     // Mock: just regenerate
-    const { schema } = await this.generateUISchema(dump, dockerImage);
+    const { schema } = await this.generateUISchema(dump, dockerImage, undefined, signal);
     return schema;
   }
 

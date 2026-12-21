@@ -105,7 +105,7 @@ export function answerFromUrl(url: string, buttonCount: number): number | null {
   return index < buttonCount ? index : null;
 }
 
-export function showConsentSheet(parent: BrowserWindow, content: ConsentContent): Promise<{ response: number }> {
+export function showConsentSheet(parent: BrowserWindow, content: ConsentContent, signal?: AbortSignal): Promise<{ response: number }> {
   return new Promise((resolve, reject) => {
     let settled = false;
     const sheet = new BrowserWindow({
@@ -124,13 +124,17 @@ export function showConsentSheet(parent: BrowserWindow, content: ConsentContent)
     });
     const contents = sheet.webContents;
 
+    const cancel = () => finish(content.cancelId);
     const finish = (response: number) => {
       if (settled) return;
+      signal?.removeEventListener('abort', cancel);
       settled = true;
       resolve({ response });
       if (!sheet.isDestroyed()) sheet.close();
     };
 
+    signal?.addEventListener('abort', cancel, { once: true });
+    if (signal?.aborted) return cancel();
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     contents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
     const onNavigate = (event: Electron.Event, url: string) => {
@@ -154,6 +158,7 @@ export function showConsentSheet(parent: BrowserWindow, content: ConsentContent)
     const html = renderConsentHtml(content);
     sheet.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch((error: unknown) => {
       if (settled) return;
+      signal?.removeEventListener('abort', cancel);
       settled = true;
       if (!sheet.isDestroyed()) sheet.destroy();
       reject(error instanceof Error ? error : new Error('The confirmation could not be shown.'));

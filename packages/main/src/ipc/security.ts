@@ -1,6 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
+import { isDeepStrictEqual } from 'node:util';
+import { CATALOG_JOBS, type Workflow } from '@gui-bridge/shared';
+import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from 'electron';
 
 /** Only the trusted top-level renderer may invoke security-sensitive IPC. */
 export function assertMainFrameSender(event: IpcMainInvokeEvent, win: BrowserWindow | null): void {
@@ -8,6 +10,39 @@ export function assertMainFrameSender(event: IpcMainInvokeEvent, win: BrowserWin
       !event.senderFrame || event.senderFrame !== win.webContents.mainFrame) {
     throw new Error('Requests must come from the CLUI window.');
   }
+}
+
+/**
+ * ipcMain for channels only the CLUI window may use. Every handler registered
+ * through it rejects other senders before its own code runs, so a new channel
+ * cannot forget the check. Handlers that wait for something still check again.
+ */
+export function windowOnlyIpc(ipc: Pick<IpcMain, 'handle'>, getWindow: () => BrowserWindow | null): Pick<IpcMain, 'handle'> {
+  return {
+    handle: (channel, listener) => ipc.handle(channel, (event, ...args) => {
+      assertMainFrameSender(event, getWindow());
+      return listener(event, ...args);
+    }),
+  };
+}
+
+/** Send to a window that may have closed since the work started: then there is no one to tell. */
+export function sendToWindow(win: BrowserWindow | null | undefined, channel: string, payload: unknown): void {
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+/** Whether this is one of CLUI's own jobs, with its command unchanged. */
+export function isBuiltInJob(workflow: Pick<Workflow, 'id' | 'execute'>): boolean {
+  return CATALOG_JOBS.some((job) => job.workflow.id === workflow.id && isDeepStrictEqual(job.workflow.execute, workflow.execute));
+}
+
+/**
+ * Which runs need the consent sheet on top of the click on the job's button.
+ * The click is enough when a sandbox or container limits the job. Without one
+ * (native runs on Linux and Windows) a job a model or the registry wrote asks.
+ */
+export function runNeedsConsent(run: { dangerous: boolean; executorName: string; sandboxed: boolean; builtIn: boolean }): boolean {
+  return run.dangerous || (run.executorName === 'Native' && !run.sandboxed && !run.builtIn);
 }
 
 /**
@@ -77,7 +112,11 @@ function summarizePaths(pathLines: string[]): string | null {
  * characters (they can reorder or hide text) and cap the length.
  */
 export function displayJobName(name: string): string {
-  const clean = name.replace(/[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
+  const clean = Array.from(name).filter((character) => {
+    const codePoint = character.codePointAt(0)!;
+    return !(codePoint <= 0x1f || codePoint === 0x7f || codePoint === 0x200e || codePoint === 0x200f ||
+      (codePoint >= 0x202a && codePoint <= 0x202e) || (codePoint >= 0x2066 && codePoint <= 0x2069));
+  }).join('').replace(/\s+/g, ' ').trim();
   const chars = Array.from(clean);
   return chars.length > 60 ? `${chars.slice(0, 59).join('').trimEnd()}\u2026` : clean;
 }
@@ -101,6 +140,8 @@ export async function confirmExecutionConsent(
     dangerous?: boolean;
     /** True when CLUI changed how this job runs after an earlier attempt. */
     changed?: boolean;
+    /** True when neither a sandbox nor a container limits the run. */
+    unsealed?: boolean;
   },
   /** Presents the consent: the main-owned consent sheet in the app, a stub in tests. */
   showMessageBox: (window: BrowserWindow, options: Electron.MessageBoxOptions) => Promise<{ response: number }>,
@@ -127,10 +168,11 @@ export async function confirmExecutionConsent(
   } else {
     message = 'It will run on your computer.';
   }
+  if (details.unsealed) message += ' No sandbox limits it here, so it can reach your other files.';
   if (untested) message += " CLUI hasn't tested this tool yet.";
   if (details.changed) message += ' CLUI changed how this runs after the last attempt.';
 
-  const where = native ? 'directly on your Mac' : 'inside its local container';
+  const where = details.unsealed ? 'directly on your computer' : native ? 'directly on your Mac' : 'inside its local container';
   const result = await showMessageBox(win, {
     type: dangerous ? 'warning' : 'question',
     title: dangerous ? 'Powerful shell command' : `${name}?`,

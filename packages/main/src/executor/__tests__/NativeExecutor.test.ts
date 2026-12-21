@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NativeExecutor } from '../NativeExecutor.js';
 
 const tempDirs: string[] = [];
@@ -13,6 +13,7 @@ function makeTempDir(prefix: string): string {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -20,6 +21,12 @@ afterEach(() => {
 
 describe('NativeExecutor', () => {
   it('keeps generated output files reachable when it creates the output directory', async () => {
+    // Only the test-owned root can be removed, even if execution produces no files.
+    const root = makeTempDir('clui-native-output-test-');
+    vi.stubEnv('TMPDIR', root);
+    vi.stubEnv('TEMP', root);
+    vi.stubEnv('TMP', root);
+    expect(os.tmpdir()).toBe(root);
     const executor = new NativeExecutor();
 
     const result = await executor.run(
@@ -32,8 +39,6 @@ describe('NativeExecutor', () => {
       {},
       () => {},
     );
-
-    tempDirs.push(path.dirname(path.dirname(result.outputFiles[0] ?? '')));
 
     expect(result.exitCode).toBe(0);
     expect(result.outputFiles).toHaveLength(1);

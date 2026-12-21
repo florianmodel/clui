@@ -25,7 +25,8 @@ export class Analyzer {
    * 3. Run framework-specific introspector (if Python)
    * 4. Fallback: run --help and parse output
    */
-  async analyze(repoDir: string, dockerImage: string, analyzerCommand?: string[]): Promise<CapabilityDump> {
+  async analyze(repoDir: string, dockerImage: string, analyzerCommand?: string[], signal?: AbortSignal): Promise<CapabilityDump> {
+    signal?.throwIfAborted();
     const warnings: string[] = [];
 
     // Step 1: stack detection (host FS reads)
@@ -39,8 +40,9 @@ export class Analyzer {
       dockerImage,
       stack.entrypoint,
       analyzerCommand ?? stack.analyzerCommand,
-      warnings,
+      warnings, signal,
     );
+    signal?.throwIfAborted();
 
     // Step 4: framework-specific introspection
     let introspectionMethod: CapabilityDump['introspectionMethod'] = 'none';
@@ -51,9 +53,9 @@ export class Analyzer {
       const { method, result, warning } = await this.runPythonIntrospection(
         dockerImage,
         stack.entrypoint,
-        stack.framework,
-        warnings,
+        stack.framework, signal,
       );
+      signal?.throwIfAborted();
       introspectionMethod = method;
       args = result.arguments;
       subcommands = result.subcommands;
@@ -98,7 +100,7 @@ export class Analyzer {
     dockerImage: string,
     entrypoint: string | undefined,
     analyzerCommand: string[] | undefined,
-    warnings: string[],
+    warnings: string[], signal?: AbortSignal,
   ): Promise<string> {
     // Derive a candidate binary name from the image tag (e.g. "gui-bridge/yt-dlp" → "yt-dlp")
     const imageBin = dockerImage.split('/').pop()?.split(':')[0] ?? '';
@@ -127,11 +129,12 @@ export class Analyzer {
     }
 
     for (const cmd of commands) {
+      signal?.throwIfAborted();
       try {
         const result = await this.docker.runCommand(
           dockerImage,
           cmd,
-          { timeout: 15_000, entrypoint: cmd[0] === '--help' ? undefined : [] },
+          { timeout: 15_000, signal, entrypoint: cmd[0] === '--help' ? undefined : [] },
           () => {},
         );
         const output = (result.stdout + result.stderr).trim();
@@ -154,8 +157,7 @@ export class Analyzer {
   private async runPythonIntrospection(
     dockerImage: string,
     entrypoint: string,
-    framework: 'argparse' | 'click' | 'typer' | 'unknown',
-    warnings: string[],
+    framework: 'argparse' | 'click' | 'typer' | 'unknown', signal?: AbortSignal,
   ): Promise<{
     method: CapabilityDump['introspectionMethod'];
     result: { arguments: CapabilityDump['arguments']; subcommands: CapabilityDump['subcommands'] };
@@ -163,7 +165,7 @@ export class Analyzer {
   }> {
     if (framework === 'argparse') {
       const introspector = new ArgparseIntrospector(this.docker, this.scriptsDir);
-      const result = await introspector.introspect(dockerImage, entrypoint);
+      const result = await introspector.introspect(dockerImage, entrypoint, signal);
       if (result.error) {
         return {
           method: 'help-parser',
@@ -176,7 +178,7 @@ export class Analyzer {
 
     if (framework === 'click' || framework === 'typer') {
       const introspector = new ClickIntrospector(this.docker, this.scriptsDir, framework);
-      const result = await introspector.introspect(dockerImage, entrypoint);
+      const result = await introspector.introspect(dockerImage, entrypoint, signal);
       if (result.error) {
         return {
           method: 'help-parser',
@@ -206,7 +208,9 @@ export class Analyzer {
     onProgress: (event: AnalysisProgressEvent) => void,
     options?: { forceRegenerate?: boolean },
     analyzerCommand?: string[],
+    signal?: AbortSignal,
   ): Promise<{ schema: UISchema; warnings: string[] }> {
+    signal?.throwIfAborted();
     const cacheKey = SchemaCache.buildKey(repoDir, dockerImage);
 
     // Check cache first
@@ -220,7 +224,8 @@ export class Analyzer {
 
     // Step 1: static analysis
     onProgress({ stage: 'detecting', message: 'Detecting language and framework…' });
-    const dump = await this.analyze(repoDir, dockerImage, analyzerCommand);
+    const dump = await this.analyze(repoDir, dockerImage, analyzerCommand, signal);
+    signal?.throwIfAborted();
     this.schemaCache.saveDump(cacheKey, dump);
 
     // Step 2: LLM schema generation
@@ -229,7 +234,8 @@ export class Analyzer {
       message: 'Generating UI with AI…',
       detail: `${dump.arguments.length} args · ${dump.subcommands.length} subcommands`,
     });
-    const { schema, warnings } = await llmClient.generateUISchema(dump, dockerImage);
+    const { schema, warnings } = await llmClient.generateUISchema(dump, dockerImage, undefined, signal);
+    signal?.throwIfAborted();
 
     // Structural validation + hard gate: a schema containing dangerous shell
     // constructs is never cached or returned, so prompt-injected commands from
@@ -266,7 +272,9 @@ export class Analyzer {
     onProgress: (event: AnalysisProgressEvent) => void,
     feedback?: string,
     analyzerCommand?: string[],
+    signal?: AbortSignal,
   ): Promise<UISchema> {
+    signal?.throwIfAborted();
     const cacheKey = SchemaCache.buildKey(repoDir, dockerImage);
 
     onProgress({ stage: 'generating-ui', message: 'Refining UI with AI…' });
@@ -278,11 +286,13 @@ export class Analyzer {
       dump = cachedDump;
     } else {
       onProgress({ stage: 'detecting', message: 'Re-analyzing tool…' });
-      dump = await this.analyze(repoDir, dockerImage, analyzerCommand);
+      dump = await this.analyze(repoDir, dockerImage, analyzerCommand, signal);
+      signal?.throwIfAborted();
       this.schemaCache.saveDump(cacheKey, dump);
     }
 
-    const refined = await llmClient.refineUISchema(currentSchema, dump, dockerImage, feedback);
+    const refined = await llmClient.refineUISchema(currentSchema, dump, dockerImage, feedback, signal);
+    signal?.throwIfAborted();
     this.schemaValidator.validate(refined);
     const dangerous = this.schemaValidator.findDangerousWorkflowIds(refined);
     if (dangerous.length > 0) {

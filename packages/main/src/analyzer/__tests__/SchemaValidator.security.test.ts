@@ -108,3 +108,31 @@ describe('SchemaValidator network flag', () => {
     }
   });
 });
+
+describe('SchemaValidator dangerous command forms', () => {
+  const flagged = (shellScript: string) => new SchemaValidator()
+    .findDangerousWorkflowIds({ workflows: [{ id: 'w', name: 'W', description: '', steps: [], execute: { shellScript } }] as never }).length > 0;
+  const flaggedArgv = (executable: string, ...args: string[]) => new SchemaValidator()
+    .findDangerousWorkflowIds({ workflows: [{ id: 'w', name: 'W', description: '', steps: [], execute: { executable, args } }] as never }).length > 0;
+
+  it.each([
+    'python3 -c "import os"', "perl -e 'unlink'", 'node --eval "x"', 'ruby -e x', 'find /input -name x -delete', 'find . -exec touch {} +',
+    'ls|/bin/rm -r x', '"rm" -rf /output/x', "r\\m -rf x", '/bin/rm x', 'cat x | sh', 'cat x |bash', 'cat x | python3', 'sh -c "x"',
+    '(sudo ls)', 'ls | xargs touch', 'cat x &curl http://x',
+  ])('flags %s', (script) => { expect(flagged(script)).toBe(true); });
+
+  it('flags the same forms as separate arguments', () => {
+    expect(flaggedArgv('python3', '-c', 'print(1)')).toBe(true);
+    expect(flaggedArgv('/bin/bash', '-c', 'ls')).toBe(true);
+    expect(flaggedArgv('/usr/bin/find', '/input', '-delete')).toBe(true);
+  });
+
+  it('leaves ordinary tool commands alone', () => {
+    for (const script of [
+      'for f in /input/dir/*.jpg; do magick "$f" -delete 1--1 "/output/$(basename)"; done'.replace('$(basename)', 'x.png'),
+      'ffmpeg -i {in} -c copy /output/{in}', 'cat {in} | sort | uniq -c', 'pandoc {in} -o /output/a.pdf', 'python3 -m markitdown {in}',
+      'python3 /input/a.py -e x', 'node script.js -p 3', 'rmagick {in}', 'tar -czf /output/a.tgz /input/dir',
+    ]) expect(flagged(script), script).toBe(false);
+    expect(flaggedArgv('ffmpeg', '-i', '{in}', '-c:v', 'libx264', '/output/a.mp4')).toBe(false);
+  });
+});

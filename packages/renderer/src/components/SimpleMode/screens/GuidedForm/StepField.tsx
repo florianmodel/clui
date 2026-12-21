@@ -2,6 +2,7 @@ import type { Step } from '@gui-bridge/shared';
 import { Field, Choices, Toggle } from '../../../ui/index.js';
 import { DragDropFile } from '../../components/DragDropFile.js';
 import { jobTitle as sentenceCase } from '../../things.js';
+import { getLanguage, useT } from '../../../../i18n/index.js';
 import { currentRaw, fromPercent, numberProblem, PERCENT_SLIDER_STEP, rangeView, toPercent, type RangeView } from './numberRange.js';
 
 interface Props {
@@ -12,6 +13,7 @@ interface Props {
 
 /** One workflow step rendered with the shared primitives. */
 export function StepField({ step, value, onChange }: Props) {
+  const t = useT();
   if (step.type === 'file_input' || step.type === 'directory_input') {
     const dir = step.type === 'directory_input';
     const paths = Array.isArray(value) ? value as string[] : value ? [String(value)] : [];
@@ -38,7 +40,7 @@ export function StepField({ step, value, onChange }: Props) {
               value={value === undefined || value === null ? '' : String(value)}
               onChange={(e) => onChange(e.target.value)}
             >
-              {(value === undefined || value === null || value === '') && <option value="" disabled>Choose…</option>}
+              {(value === undefined || value === null || value === '') && <option value="" disabled>{t('jobs.field.choose')}</option>}
               {step.options!.map((o) => <option key={String(o.value)} value={String(o.value)}>{o.label}</option>)}
             </select>
           )}
@@ -65,7 +67,7 @@ export function StepField({ step, value, onChange }: Props) {
       <Field label={sentenceCase(step.label)} hint={undefined}>
         {({ inputId }) => (
           <div className="gf-toggle-row">
-            <span className="ui-field__hint">{step.description ?? (checked ? 'On' : 'Off')}</span>
+            <span className="ui-field__hint">{step.description ?? (checked ? t('jobs.field.on') : t('jobs.field.off'))}</span>
             <Toggle id={inputId} label={sentenceCase(step.label)} checked={checked} onChange={onChange} />
           </div>
         )}
@@ -120,11 +122,13 @@ export function StepField({ step, value, onChange }: Props) {
 
 /** A bounded number as a slider: in % when the schema says so, else the raw value. */
 function RangeField({ step, view, value, onChange }: { step: Step; view: RangeView; value: unknown; onChange: (val: unknown) => void }) {
+  const t = useT();
   const raw = currentRaw(value, step, view);
   const percent = toPercent(raw, view);
-  const shown = view.percent ? `${percent} %` : String(raw);
-  const low = view.lowLabel ?? (view.percent ? '0 %' : String(view.min));
-  const high = view.highLabel ?? (view.percent ? '100 %' : String(view.max));
+  const asPercent = (p: number) => new Intl.NumberFormat(getLanguage(), { style: 'percent' }).format(p / 100);
+  const shown = view.percent ? asPercent(percent) : String(raw);
+  const low = view.lowLabel ?? (view.percent ? asPercent(0) : String(view.min));
+  const high = view.highLabel ?? (view.percent ? asPercent(100) : String(view.max));
   return (
     <Field label={sentenceCase(step.label)} hint={step.description}>
       {({ inputId, describedBy }) => (
@@ -135,7 +139,7 @@ function RangeField({ step, view, value, onChange }: { step: Step; view: RangeVi
               min={view.percent ? 0 : view.min} max={view.percent ? 100 : view.max}
               step={view.percent ? PERCENT_SLIDER_STEP : view.rawStep}
               value={view.percent ? percent : raw}
-              aria-valuetext={view.lowLabel || view.highLabel ? `${shown} (${low} to ${high})` : shown}
+              aria-valuetext={view.lowLabel || view.highLabel ? t('jobs.field.rangeText', { value: shown, low, high }) : shown}
               onChange={(e) => {
                 const next = Number(e.target.value);
                 onChange(String(view.percent ? fromPercent(next, view) : next));

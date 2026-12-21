@@ -30,13 +30,13 @@ export class TemplateRegistry {
    * Returns null if not found, offline, or on any error.
    * Completes in ≤ FETCH_TIMEOUT_MS regardless of network conditions.
    */
-  async lookup(owner: string, repo: string): Promise<RegistryHit | null> {
+  async lookup(owner: string, repo: string, parent?: AbortSignal): Promise<RegistryHit | null> {
     const url = `${REGISTRY_BASE}/schemas/${owner}--${repo}/latest.json`;
 
     let raw: unknown;
     try {
       const response = await fetch(url, {
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        signal: parent ? AbortSignal.any([parent, AbortSignal.timeout(FETCH_TIMEOUT_MS)]) : AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
       if (!response.ok) return null; // 404 = not in registry yet
       raw = await response.json();

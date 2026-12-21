@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import type { ExecLogEvent, FileInfo } from '@gui-bridge/shared';
 import { Button, Disclosure, Icon, LogBox, iconForText } from '../../ui/index.js';
 import { sizeSummary } from './resultSizes.js';
+import { t as translateNow, useT } from '../../../i18n/index.js';
 import './ResultScreen.css';
 
 interface Props {
@@ -25,12 +26,20 @@ function fileUrl(p: string): string {
   return encodeURI(`file://${normalized.startsWith('/') ? '' : '/'}${normalized}`).replace(/#/g, '%23');
 }
 
+function parentFolder(filePath: string): string {
+  const end = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+  if (end === -1) return '';
+  const folder = filePath.slice(0, end);
+  return folder === '' || /^[a-z]:$/i.test(folder) ? filePath.slice(0, end + 1) : folder;
+}
+
 function savedLabel(outputDir: string): string {
   const name = baseName(outputDir);
-  return name === 'Desktop' ? 'Saved to Desktop' : `Saved to ${name}`;
+  return translateNow('setup.result.savedTo', { folder: name === 'Desktop' ? translateNow('setup.result.desktop') : name });
 }
 
 export function ResultScreen({ jobTitle, outputFiles, outputDir, logs, inputFiles, onRunAgain, onDone }: Props) {
+  const t = useT();
   const [infos, setInfos] = useState<Record<string, FileInfo>>({});
   const [inputSizes, setInputSizes] = useState<number[] | null>(null);
 
@@ -39,7 +48,7 @@ export function ResultScreen({ jobTitle, outputFiles, outputDir, logs, inputFile
     for (const filePath of outputFiles) {
       void window.electronAPI.files.getInfo({ filePath }).then((res) => {
         if (!cancelled && res.ok && res.info) setInfos((prev) => ({ ...prev, [filePath]: res.info! }));
-      });
+      }).catch(() => undefined);
     }
     return () => { cancelled = true; };
   }, [outputFiles]);
@@ -60,7 +69,9 @@ export function ResultScreen({ jobTitle, outputFiles, outputDir, logs, inputFile
 
   const open = (p: string) => void window.electronAPI.files.open(p);
   const reveal = (p: string) => void window.electronAPI.files.showInFinder(p);
-  const folderName = outputDir ? baseName(outputDir) : 'your Desktop';
+  const outputFolders = [...new Set(outputFiles.map((filePath) => parentFolder(filePath) || outputDir))];
+  const folder = outputFolders.length === 1 ? outputFolders[0] : '';
+  const folderLabel = folder ? savedLabel(folder) : t('jobs.result.multipleFolders');
 
   function renderBig(filePath: string) {
     const info = infos[filePath];
@@ -75,12 +86,12 @@ export function ResultScreen({ jobTitle, outputFiles, outputDir, logs, inputFile
         <div>
           <div className="rs-name">{name}</div>
           <div className="ui-small ui-muted">
-            {[info?.sizeLabel, savedLabel(outputDir)].filter(Boolean).join(' · ')}
+            {[info?.sizeLabel, folderLabel].filter(Boolean).join(' · ')}
           </div>
         </div>
         <div className="ui-row">
-          <Button variant="primary" icon="external" onClick={() => open(filePath)}>Open</Button>
-          <Button variant="secondary" icon="folder" onClick={() => reveal(filePath)}>Show in Finder</Button>
+          <Button variant="primary" icon="external" onClick={() => open(filePath)}>{t('setup.open')}</Button>
+          <Button variant="secondary" icon="folder" onClick={() => reveal(filePath)}>{t('setup.result.showInFinder')}</Button>
         </div>
       </div>
     );
@@ -98,10 +109,12 @@ export function ResultScreen({ jobTitle, outputFiles, outputDir, logs, inputFile
         </div>
         <div className="rs-grow">
           <div className="rs-name" title={filePath}>{name}</div>
-          {info && <div className="ui-small ui-muted">{info.sizeLabel}</div>}
+          <div className="ui-small ui-muted">
+            {[info?.sizeLabel, !folder && parentFolder(filePath) ? savedLabel(parentFolder(filePath)) : ''].filter(Boolean).join(' · ')}
+          </div>
         </div>
-        <Button variant="secondary" size="sm" onClick={() => open(filePath)}>Open</Button>
-        <Button variant="ghost" size="sm" onClick={() => reveal(filePath)}>Show in Finder</Button>
+        <Button variant="secondary" size="sm" onClick={() => open(filePath)}>{t('setup.open')}</Button>
+        <Button variant="ghost" size="sm" onClick={() => reveal(filePath)}>{t('setup.result.showInFinder')}</Button>
       </div>
     );
   }
@@ -110,35 +123,30 @@ export function ResultScreen({ jobTitle, outputFiles, outputDir, logs, inputFile
     <div className="ui-page ui-page--narrow">
       <div className="rs-head" role="status">
         <span className="rs-check"><Icon name="check" size={20} /></span>
-        <h1 className="ui-h1">{jobTitle ? `${jobTitle} is done` : 'Done'}</h1>
+        <h1 className="ui-h1">{jobTitle ? t('setup.result.jobDone', { job: jobTitle }) : t('setup.result.done')}</h1>
       </div>
 
       {summary && <p className="rs-summary" role="status">{summary}</p>}
 
-      {outputFiles.length === 0 && (
-        <div className="ui-stack">
-          <p className="ui-lead">The result is in {folderName}.</p>
-          {outputDir && <div><Button variant="secondary" icon="folder" onClick={() => reveal(outputDir)}>Show folder</Button></div>}
-        </div>
-      )}
+      {outputFiles.length === 0 && <p className="ui-lead">{t('jobs.result.noFiles')}</p>}
       {outputFiles.length === 1 && renderBig(outputFiles[0])}
       {outputFiles.length > 1 && (
         <div className="ui-stack">
           <div className="ui-row">
-            <span className="ui-small ui-muted rs-grow">{outputFiles.length} files · {savedLabel(outputDir)}</span>
-            <Button variant="primary" icon="folder" onClick={() => reveal(outputDir || outputFiles[0])}>Show in Finder</Button>
+            <span className="ui-small ui-muted rs-grow">{t('setup.result.fileCount', { count: outputFiles.length })} · {folderLabel}</span>
+            {folder && <Button variant="primary" icon="folder" onClick={() => reveal(folder)}>{t('setup.result.showInFinder')}</Button>}
           </div>
           {outputFiles.map(renderRow)}
         </div>
       )}
 
       <div className="rs-footer">
-        <Button variant="secondary" onClick={onRunAgain}>Do it again</Button>
-        <Button variant="ghost" onClick={onDone}>Done</Button>
+        <Button variant="secondary" onClick={onRunAgain}>{t('setup.result.again')}</Button>
+        <Button variant="ghost" onClick={onDone}>{t('setup.result.done')}</Button>
       </div>
 
       {logs.length > 0 && (
-        <Disclosure label="Details">
+        <Disclosure label={t('setup.details')}>
           <LogBox lines={logs.map((l) => l.line)} />
         </Disclosure>
       )}

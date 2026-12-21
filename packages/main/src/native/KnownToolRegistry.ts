@@ -34,6 +34,16 @@ export interface KnownToolEntry {
 
 const REGISTRY: KnownToolEntry[] = [
   {
+    projectKey: 'qpdf--qpdf',
+    binary: 'qpdf',
+    verifyArgs: ['--version'],
+    install: { brew: 'qpdf', apt: 'qpdf' },
+    dockerfile: `FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends qpdf && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+`,
+  },
+  {
     projectKey: 'ffmpeg--ffmpeg',
     binary: 'ffmpeg',
     verifyArgs: ['-version'],
@@ -120,6 +130,16 @@ WORKDIR /app
     install: { pip: 'pypdf' },
     dockerfile: `FROM python:3.12-slim
 RUN pip install --no-cache-dir pypdf
+WORKDIR /app
+`,
+  },
+  {
+    projectKey: 'artifexsoftware--pdf2docx',
+    binary: 'pdf2docx',
+    verifyArgs: ['--help'],
+    install: {},
+    dockerfile: `FROM python:3.12-slim
+RUN pip install --no-cache-dir pdf2docx==0.5.13
 WORKDIR /app
 `,
   },

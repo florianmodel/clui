@@ -118,9 +118,8 @@ describe('PythonToolInstaller', () => {
   });
 
   it('cancels a running install and reports it as canceled', async () => {
-    let installer!: PythonToolInstaller;
     const { spawn } = fakeSpawn(() => { expect(installer.cancel('p1')).toBe(true); });
-    installer = new PythonToolInstaller(fakeStore(), root, { spawn, tools: [TOOL] });
+    const installer: PythonToolInstaller = new PythonToolInstaller(fakeStore(), root, { spawn, tools: [TOOL] });
     await expect(installer.install(TOOL, 'p1')).rejects.toThrow('Tool install canceled');
     expect(installer.isInstalled(TOOL)).toBe(false);
   });

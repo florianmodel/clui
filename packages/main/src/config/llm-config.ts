@@ -1,4 +1,4 @@
-import { OPENROUTER_MODEL_PATTERN } from '@gui-bridge/shared';
+import { OPENROUTER_MODEL_PATTERN, isLanguageSetting } from '@gui-bridge/shared';
 import type { AppConfig, ConfigSetRequest } from '@gui-bridge/shared';
 
 /** Config fields holding API keys: encrypted at rest and masked before crossing IPC. */
@@ -45,6 +45,10 @@ export function sanitizeConfigUpdate(req: ConfigSetRequest): ConfigSetRequest {
       out.openrouterModel = model;
     }
   }
+
+  if (typeof out.autoRepair !== 'boolean') delete out.autoRepair;
+
+  if ('language' in out && !isLanguageSetting(out.language)) delete out.language;
 
   return out;
 }

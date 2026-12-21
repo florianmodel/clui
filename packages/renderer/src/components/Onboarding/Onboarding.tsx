@@ -162,8 +162,8 @@ function ApiKeyStep({
       <div style={styles.stepLabel}>Step 2 of 3</div>
       <h2 style={styles.heading}>AI Features <span style={{ fontWeight: 400, fontSize: 16 }}>(Optional)</span></h2>
       <p style={styles.body}>
-        GUI Bridge can automatically create interfaces for any CLI tool using AI.
-        This requires an Anthropic API key.
+        CLUI sends tool help and setup descriptions to Anthropic to generate job screens.
+        Installed local jobs work without an AI key. Automatic AI repair is off by default.
       </p>
       <input
         type="password"

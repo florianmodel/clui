@@ -1,5 +1,6 @@
 import type { FileAction } from '@gui-bridge/shared';
 import { Button, Icon, iconForText } from '../../../ui/index.js';
+import { useT } from '../../../../i18n/index.js';
 import '../Finder.css';
 
 interface Props {
@@ -9,11 +10,12 @@ interface Props {
 }
 
 export function FileSuggestions({ primary, others, onAction }: Props) {
+  const t = useT();
   return (
     <section className="finder-section" aria-labelledby="finder-do">
-      <h2 id="finder-do" className="ui-h3">What you can do with it</h2>
+      <h2 id="finder-do" className="ui-h3">{t('jobs.file.whatToDo')}</h2>
       {!primary ? (
-        <p className="ui-muted ui-small">Nothing suggested for this file yet.</p>
+        <p className="ui-muted ui-small">{t('jobs.file.noSuggestion')}</p>
       ) : (
         <>
           <div className="finder-suggest">

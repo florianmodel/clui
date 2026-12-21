@@ -36,6 +36,19 @@ describe('HistoryStore security', () => {
     expect(fs.existsSync(path.resolve(root, '../../outside/history.json'))).toBe(false);
   });
 
+  it('marks only the recovered run as delivered and never recreates cleared history', () => {
+    const store = new HistoryStore();
+    const key = 'owner--repo';
+    store.append(key, { ...record, success: false, exitCode: -1 });
+    store.append(key, { ...record, id: 'later' });
+    store.markSaved(key, record.id, ['first', 'second']);
+    expect(store.list(key)).toEqual([{ ...record, id: 'later' }, { ...record, outputFiles: ['first', 'second'] }]);
+    store.clear(key);
+    store.markSaved(key, record.id, ['first']);
+    expect(store.list(key)).toEqual([]);
+    expect(() => store.markSaved('../', record.id, [])).toThrow('Invalid project id');
+  });
+
   it('round-trips records for valid ids', () => {
     const store = new HistoryStore();
     store.append('owner--repo', record);

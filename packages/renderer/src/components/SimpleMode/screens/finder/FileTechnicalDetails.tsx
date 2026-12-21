@@ -1,16 +1,18 @@
 import type { FileContext, FileMetadataEntry } from '@gui-bridge/shared';
+import { getLanguage, useT } from '../../../../i18n/index.js';
 import '../Finder.css';
 
 function MetadataRow({ entry }: { entry: FileMetadataEntry }) {
+  const t = useT();
   return (
     <div className="finder-meta__row">
       <div className="finder-meta__key">{entry.label}</div>
       <div className="finder-meta__val">
         {entry.kind === 'text'
-          ? (entry.value ?? '(empty)')
+          ? (entry.value ?? t('jobs.file.empty'))
           : <>
-              {entry.value ?? 'Binary data'}
-              {typeof entry.byteLength === 'number' && ` · ${entry.byteLength} bytes`}
+              {entry.value ?? t('jobs.file.binary')}
+              {typeof entry.byteLength === 'number' && ` · ${t('jobs.file.bytes', { count: entry.byteLength })}`}
               {entry.hexPreview ? ` · ${entry.hexPreview}${entry.hexPreview.length >= 64 ? '…' : ''}` : ''}
             </>}
       </div>
@@ -19,18 +21,19 @@ function MetadataRow({ entry }: { entry: FileMetadataEntry }) {
 }
 
 export function FileTechnicalDetails({ context }: { context: FileContext }) {
+  const t = useT();
   return (
     <>
       <div className="finder-meta__row">
-        <div className="finder-meta__key">Location</div>
+        <div className="finder-meta__key">{t('jobs.file.location')}</div>
         <div className="finder-meta__val">{context.filePath}</div>
       </div>
       <div className="finder-meta__row">
-        <div className="finder-meta__key">Created</div>
-        <div className="finder-meta__val">{new Date(context.createdAt).toLocaleString()}</div>
+        <div className="finder-meta__key">{t('jobs.file.created')}</div>
+        <div className="finder-meta__val">{new Date(context.createdAt).toLocaleString(getLanguage())}</div>
       </div>
       {context.metadataSections.length === 0 ? (
-        <p className="ui-muted ui-small">No further details were available for this file.</p>
+        <p className="ui-muted ui-small">{t('jobs.file.noMetadata')}</p>
       ) : (
         context.metadataSections.map((section) => (
           <div key={section.id}>
