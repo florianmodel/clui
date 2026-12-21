@@ -25,6 +25,8 @@ app.setAboutPanelOptions({ applicationName: 'CLUI', applicationVersion: app.getV
 const healthMonitor = new DockerHealthMonitor();
 
 let mainWindow: BrowserWindow | null = null;
+/** Stops runs, folder tasks, installs and web apps. Set once the handlers exist. */
+let stopEverything: (() => Promise<void>) | null = null;
 
 function getWindow(): BrowserWindow | null {
   return mainWindow;
@@ -96,20 +98,25 @@ function createWindow(): void {
   // Save window bounds on close
   mainWindow.on('close', () => {
     if (mainWindow) {
-      const bounds = mainWindow.getBounds();
-      configManager.setConfig({
-        window: {
-          width: bounds.width,
-          height: bounds.height,
-          x: bounds.x,
-          y: bounds.y,
-        },
-      });
+      const { width, height, x, y } = mainWindow.getBounds();
+      // Not worth keeping the window open for: the settings file may be unreadable.
+      try { configManager.setConfig({ window: { width, height, x, y } }); } catch { /* keep the old size */ }
     }
   });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+  });
+}
+
+/** Tell the window whether Docker runs, for as long as there is a window. */
+function watchDocker(): void {
+  healthMonitor.start((running, version) => {
+    const win = getWindow();
+    if (win && !win.isDestroyed()) {
+      const event: DockerStatusEvent = { running, version };
+      win.webContents.send(IPCChannel.DOCKER_STATUS, event);
+    }
   });
 }
 
@@ -180,27 +187,38 @@ app.whenReady().then(() => {
 
   migrateOldDataIfNeeded();
   void errorLogger.getAll();
-  registerIpcHandlers(getWindow);
+  stopEverything = registerIpcHandlers(getWindow);
   registerAssistantHandlers(getWindow);
   registerOpenRouterAuthHandlers(getWindow);
   buildAppMenu(getWindow);
   createWindow();
 
-  // Start continuous Docker health monitoring
-  healthMonitor.start((running, version) => {
-    const win = getWindow();
-    if (win && !win.isDestroyed()) {
-      const event: DockerStatusEvent = { running, version };
-      win.webContents.send(IPCChannel.DOCKER_STATUS, event);
-    }
-  });
+  watchDocker();
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (BrowserWindow.getAllWindows().length > 0) return;
+    createWindow();
+    watchDocker();
   });
 });
 
 app.on('window-all-closed', () => {
   healthMonitor.stop();
   if (process.platform !== 'darwin') app.quit();
+});
+
+// Programs CLUI started must not outlive it. Give them a moment to stop, then
+// quit in any case.
+const QUIT_GRACE_MS = 3_000;
+app.on('will-quit', (event) => {
+  const stop = stopEverything;
+  if (!stop) return;
+  stopEverything = null;
+  event.preventDefault();
+  // exit(), not quit(): the windows are closed and saved by now, and a second
+  // quit() after holding this event back is ignored, so CLUI would never end.
+  void Promise.race([
+    stop().catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, QUIT_GRACE_MS)),
+  ]).finally(() => app.exit());
 });

@@ -35,6 +35,20 @@ export class NativeInstallManager {
   /** In-flight install processes keyed by project id, so cancel can reach them. */
   private activeInstalls = new Map<string, ChildProcess>();
 
+  /** Every running install, including those started without a project id. */
+  private runningProcesses = new Set<ChildProcess>();
+
+  /** Terminate every in-flight install, for use at quit. */
+  cancelAll(): void {
+    for (const proc of this.runningProcesses) {
+      try {
+        proc.kill('SIGTERM');
+      } catch {
+        // Already exited.
+      }
+    }
+  }
+
   /** Abort an in-flight install for the given project. Returns true if one was running. */
   cancel(projectId: string): boolean {
     const proc = this.activeInstalls.get(projectId);
@@ -136,6 +150,7 @@ export class NativeInstallManager {
       const proc = spawn(cmd[0], cmd.slice(1), {
         env: { ...process.env, PATH: executableSearchPath(), HOMEBREW_NO_AUTO_UPDATE: '1' },
       });
+      this.runningProcesses.add(proc);
       if (projectId) this.activeInstalls.set(projectId, proc);
 
       // A hung package-manager invocation must never stall the pipeline forever.
@@ -157,6 +172,7 @@ export class NativeInstallManager {
 
       proc.on('close', (code) => {
         clearTimeout(timer);
+        this.runningProcesses.delete(proc);
         if (projectId) this.activeInstalls.delete(projectId);
         onProgress?.(95);
         if (code === 0) {
@@ -168,6 +184,7 @@ export class NativeInstallManager {
 
       proc.on('error', (err) => {
         clearTimeout(timer);
+        this.runningProcesses.delete(proc);
         if (projectId) this.activeInstalls.delete(projectId);
         resolve({ ok: false, error: err.message });
       });

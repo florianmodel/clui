@@ -1,4 +1,5 @@
 import { listFilesAsync } from '../executor/output-delivery.js';
+import { idleTimeoutMessage } from '../executor/run-files.js';
 import Dockerode from 'dockerode';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -52,6 +53,8 @@ export interface ExtraVolume {
 
 export interface RunOptions {
   signal?: AbortSignal;
+  /** Stop only after this long without output. Replaces the default hard limit. */
+  idleTimeout?: number;
   inputDir?: string;   // host path → mounted read-only at /input
   outputDir?: string;  // host path → mounted read-write at /output
   extraVolumes?: ExtraVolume[];  // additional volume mounts
@@ -220,15 +223,23 @@ export class DockerManager {
   ): Promise<ExecutionResult> {
     const {
       inputDir, outputDir, extraVolumes = [], env = {},
-      timeout = 5 * 60 * 1000, useShell = false, entrypoint, network = 'none',
+      idleTimeout, useShell = false, entrypoint, network = 'none',
     } = opts;
     const controller = new AbortController();
     const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort(new Error('The job timed out.'));
-    }, timeout);
+    const timeout = opts.timeout ?? (idleTimeout ? undefined : 5 * 60 * 1000);
+    let timedOut: string | undefined;
+    const expire = (message: string) => {
+      timedOut ??= message;
+      controller.abort(new Error(message));
+    };
+    const timer = timeout === undefined ? undefined : setTimeout(() => expire('The job timed out.'), timeout);
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const active = () => {
+      clearTimeout(idleTimer);
+      if (idleTimeout && !signal.aborted) idleTimer = setTimeout(() => expire(idleTimeoutMessage(idleTimeout)), idleTimeout);
+    };
+    active();
     this.activeRun = controller;
     let container: Dockerode.Container | undefined;
     let logStream: Readable | undefined;
@@ -275,6 +286,7 @@ export class DockerManager {
         {
           write: (chunk: Buffer) => {
             if (signal.aborted) return true;
+            active();
             stdoutBytes = this.pushBounded(stdoutChunks, stdoutBytes, chunk);
             for (const line of chunk.toString('utf8').split('\n')) if (line.trim()) onLog('stdout', line);
             return true;
@@ -284,6 +296,7 @@ export class DockerManager {
         {
           write: (chunk: Buffer) => {
             if (signal.aborted) return true;
+            active();
             stderrBytes = this.pushBounded(stderrChunks, stderrBytes, chunk);
             for (const line of chunk.toString('utf8').split('\n')) if (line.trim()) onLog('stderr', line);
             return true;
@@ -308,7 +321,7 @@ export class DockerManager {
         stderr: Buffer.concat(stderrChunks).toString('utf8'),
       };
     } catch (err: unknown) {
-      const msg = timedOut ? 'The job timed out.' : signal.aborted ? 'Run canceled.' :
+      const msg = timedOut ? timedOut : signal.aborted ? 'Run canceled.' :
         err instanceof Error ? err.message : String(err);
       onLog('system', 'Container run failed: ' + msg);
       return {
@@ -319,6 +332,7 @@ export class DockerManager {
       };
     } finally {
       clearTimeout(timer);
+      clearTimeout(idleTimer);
       logStream?.destroy();
       if (this.activeContainer === container) this.activeContainer = null;
       if (this.activeRun === controller) this.activeRun = null;

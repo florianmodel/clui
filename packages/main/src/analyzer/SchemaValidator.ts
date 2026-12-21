@@ -5,6 +5,30 @@ const DANGEROUS_ARGV_OPERATORS = /(?:^|[\s;])(?:rm\s|mv\s|cp\s|sudo\s|curl\s|wge
 const DANGEROUS_SHELL_OPERATORS = /(?:^|[\s;])(?:rm\s|mv\s|cp\s|sudo\s|curl\s|wget\s|bash\s|eval\s|exec\s|dd\s|mkfs\s|chmod\s|chown\s)|[`]|(?<!\{)\$\(|(?:&&|\|\||\bssh\b|\bscp\b)/;
 
 /**
+ * Forms the two expressions above miss. Quotes and backslashes are removed
+ * first, so `"rm" -rf` and `r\\m` read like `rm`. This is a prompt for extra
+ * consent, not a boundary: the sandbox is, and where there is none every
+ * model-written job asks (see runNeedsConsent).
+ */
+const DANGEROUS_FORMS = [
+  // A command by its path, or after a pipe, bracket or `&`.
+  /(?:^|[\s;|&(])(?:[^\s;|&(]*\/)?(?:rm|rmdir|unlink|shred|truncate|mv|sudo|doas|curl|wget|dd|mkfs\S*|chmod|chown|launchctl|crontab)\s/,
+  // Starting a shell, or feeding one.
+  /(?:^|[\s;|&(])(?:[^\s;|&(]*\/)?(?:ba|z|da|k|c|tc|fi)?sh(?:\s+-|\s+\S*\.sh\b)/,
+  /\|\s*(?:\S*\/)?(?:(?:ba|z|da|k|c|tc|fi)?sh|python[\d.]*|perl|ruby|node|php)(?:\s|$|[;|&)])/,
+  // Program text on the command line.
+  /(?:^|[\s;|&(/])(?:python[\d.]*|perl|ruby|node|nodejs|deno|bun|php|lua|osascript)\s+(?:-\S+\s+)*(?:-[a-zA-Z]*[ceErp]|--eval|--print|eval)(?:\s|=|$)/,
+  // find's own ways to delete or run something.
+  /(?:^|[\s;|&(/])find\s[^;|]*\s-(?:delete|exec|execdir|ok|okdir)\b/,
+  /(?:^|[\s;|&(/])xargs\s/,
+];
+
+function isDangerousCommand(text: string, operators: RegExp): boolean {
+  const plain = text.replace(/["'\\]/g, '');
+  return operators.test(text) || DANGEROUS_FORMS.some((form) => form.test(plain));
+}
+
+/**
  * Step ids become filesystem path segments (/input/<id>) and shell flag
  * fragments (--<id>). Restrict them to a conservative charset so a hostile
  * schema can never traverse paths or break out of quoting.
@@ -146,14 +170,14 @@ export class SchemaValidator {
     for (const workflow of schema.workflows) {
       const execution = workflow.execute;
       if (!execution) continue;
-      if (typeof execution.shellScript === 'string' && DANGEROUS_SHELL_OPERATORS.test(execution.shellScript)) {
+      if (typeof execution.shellScript === 'string' && isDangerousCommand(execution.shellScript, DANGEROUS_SHELL_OPERATORS)) {
         dangerous.push(workflow.id);
         continue;
       }
       const argvText = [execution.executable, ...(execution.args ?? []), execution.command]
         .filter((value): value is string => typeof value === 'string' && value.length > 0)
         .join(' ');
-      if (argvText && DANGEROUS_ARGV_OPERATORS.test(argvText)) {
+      if (argvText && isDangerousCommand(argvText, DANGEROUS_ARGV_OPERATORS)) {
         dangerous.push(workflow.id);
       }
     }
@@ -215,7 +239,7 @@ export class SchemaValidator {
     };
 
     if (hasShell) {
-      if (DANGEROUS_SHELL_OPERATORS.test(normalized.shellScript!)) {
+      if (isDangerousCommand(normalized.shellScript!, DANGEROUS_SHELL_OPERATORS)) {
         warnings.push(`Workflow "${workflowId}": shellScript contains potentially dangerous shell constructs`);
       }
 
@@ -227,7 +251,7 @@ export class SchemaValidator {
       const argvText = [normalized.executable, ...(normalized.args ?? []), normalized.command]
         .filter((value): value is string => typeof value === 'string' && value.length > 0)
         .join(' ');
-      if (argvText && DANGEROUS_ARGV_OPERATORS.test(argvText)) {
+      if (argvText && isDangerousCommand(argvText, DANGEROUS_ARGV_OPERATORS)) {
         warnings.push(`Workflow "${workflowId}": execution contains potentially dangerous shell constructs`);
       }
     }

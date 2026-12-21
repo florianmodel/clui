@@ -1,9 +1,8 @@
 import { unsupportedInput } from '@gui-bridge/shared';
 import * as fs from 'fs';
 import * as path from 'path';
-import { execFile } from 'child_process';
 import { randomUUID } from 'crypto';
-import { isDeepStrictEqual, promisify } from 'util';
+import { isDeepStrictEqual } from 'util';
 import type {
   ProjectMeta,
   ProjectStatus,
@@ -26,8 +25,8 @@ import { KnownToolRegistry, NativeInstallManager } from '../native/index.js';
 import type { KnownToolEntry } from '../native/KnownToolRegistry.js';
 import { getProjectsDir } from '../paths.js';
 import { ExecutorRouter } from '../executor/ExecutorRouter.js';
-import { chooseInstallMode } from './install-mode.js';
-import { findManagedNodeTool, findManagedPythonTool, findManagedTool, managedToolStore, nodeToolInstaller, pythonToolInstaller, type ManagedToolStore, type NodeToolInstaller, type PythonToolInstaller } from '../tools/index.js';
+import { buildAnalyzerCommand } from './install-mode.js';
+import { managedToolStore, nodeToolInstaller, pythonToolInstaller, type ManagedToolStore, type NodeToolInstaller, type PythonToolInstaller } from '../tools/index.js';
 import { InstallStateStore } from './InstallStateStore.js';
 import { WorkflowVerifier } from './WorkflowVerifier.js';
 import { SchemaValidator, UnsupportedTaskError } from '../analyzer/SchemaValidator.js';
@@ -37,12 +36,13 @@ import { SmokeTester, type SmokeConsent } from './SmokeTester.js';
 import { sandboxAvailable } from '../executor/sandbox-profile.js';
 import { sampleExtensions, writeSampleFile } from './SampleFiles.js';
 import { WebAppDetector, WebAppRuntime } from '../web/index.js';
-import { ProjectRollbackError, publishProjectFiles } from './project-publication.js';
+import { ownedImageTag, ProjectRollbackError, removeStagingDir, writeJsonAtomic } from './project-publication.js';
+import { ProjectLocks } from './ProjectLocks.js';
+import { InstallationPublisher, OWNER_RE, REPO_RE } from './InstallationPublisher.js';
+import { prepareNativeRuntime } from './NativeRuntime.js';
+import { applyProjectUpdate, checkProjectForUpdates, type UpdateHost } from './ProjectUpdates.js';
+import { classifyInstallError } from './install-errors.js';
 import { pinNetworkToStored } from './FixedJob.js';
-
-const execFileAsync = promisify(execFile);
-const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
-const REPO_RE = /^[A-Za-z0-9._-]+$/;
 
 export interface ProjectManagerOptions {
   /**
@@ -71,7 +71,7 @@ export interface InstallExtras {
  */
 const confirmIfSandboxed = async (): Promise<boolean> => sandboxAvailable();
 
-interface SmokeContext {
+export interface SmokeContext {
   signal?: AbortSignal;
   llm: ILLMClient | null;
   intent?: string;
@@ -98,8 +98,12 @@ export class ProjectManager {
   private readonly confirmWebAppScripts?: ProjectManagerOptions['confirmWebAppScripts'];
   private readonly canAutoRepair?: ProjectManagerOptions['canAutoRepair'];
   private readonly metadataCache = new Map<string, ProjectMeta>();
+  private readonly locks = new ProjectLocks((projectId) => this.getProjectDir(projectId));
+  private readonly installControllers = new Map<string, AbortController>();
+  private readonly generationControllers = this.locks.generationControllers;
+  private readonly installsInFlight = new Map<string, { task?: string; result: Promise<ProjectMeta> }>();
+  private readonly publisher: InstallationPublisher;
   /** Serializes install/update/remove per project id. */
-  private projectLocks = new Map<string, Promise<unknown>>();
 
   constructor(docker: DockerManager, private scriptsDir: string, options?: ProjectManagerOptions) {
     this.docker = docker;
@@ -114,79 +118,20 @@ export class ProjectManager {
     this.executorRouter = new ExecutorRouter(docker);
     this.confirmWebAppScripts = options?.confirmWebAppScripts;
     this.canAutoRepair = options?.canAutoRepair;
-  }
-
-  /**
-   * Run an operation while holding the per-project lock. Operations for the
-   * same project are serialized, so a concurrent install cannot corrupt a
-   * clone mid-flight and remove/update cannot race an active install.
-   */
-  private readonly installControllers = new Map<string, AbortController>();
-  private readonly generationControllers = new Map<string, Set<AbortController>>();
-
-  private async withCancelableProjectOperation<T>(projectId: string, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    const controller = new AbortController();
-    const controllers = this.generationControllers.get(projectId) ?? new Set<AbortController>();
-    controllers.add(controller);
-    this.generationControllers.set(projectId, controllers);
-    try {
-      return await this.withProjectLock(projectId, () => {
-        controller.signal.throwIfAborted();
-        return operation(controller.signal);
-      });
-    } finally {
-      controllers.delete(controller);
-      if (!controllers.size) this.generationControllers.delete(projectId);
-    }
-  }
-  private readonly installsInFlight = new Map<string, { task?: string; result: Promise<ProjectMeta> }>();
-
-  private async withProjectLock<T>(projectId: string, operation: () => Promise<T>): Promise<T> {
-    const projectDir = this.getProjectDir(projectId);
-    const previous = this.projectLocks.get(projectDir) ?? Promise.resolve();
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    const current = previous.catch(() => {}).then(() => held);
-    this.projectLocks.set(projectDir, current);
-    await previous.catch(() => {});
-    try {
-      return await operation();
-    } finally {
-      release();
-      void current.catch(() => {}).then(() => {
-        if (this.projectLocks.get(projectDir) === current) this.projectLocks.delete(projectDir);
-      });
-    }
+    this.publisher = new InstallationPublisher({
+      docker,
+      webApps: this.webApps,
+      launchedWebApps: this.launchedWebApps,
+      metadataCache: this.metadataCache,
+      schemaValidator: this.schemaValidator,
+      getProjectDir: (projectId) => this.getProjectDir(projectId),
+      getMeta: (projectId) => this.getMeta(projectId),
+    });
   }
 
   /** Hold the project stable while a schema run resolves and executes. */
   async withProjectLease<T>(projectId: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    signal?.throwIfAborted();
-    if (!signal) return this.withProjectLock(projectId, operation);
-    // A canceled waiter can leave immediately. Its queued turn still releases
-    // in order, and cannot start executing after the previous owner exits.
-    const queued = this.withProjectLock(projectId, async () => {
-      signal.throwIfAborted();
-      signal.removeEventListener('abort', onAbort);
-      return operation();
-    });
-    let onAbort: () => void;
-    const canceled = new Promise<never>((_, reject) => {
-      onAbort = () => reject(signal.reason);
-      signal.addEventListener('abort', onAbort, { once: true });
-    });
-    try { return await Promise.race([queued, canceled]); }
-    finally { signal.removeEventListener('abort', onAbort!); }
-  }
-
-  /** Write JSON via temp file + rename so crashes never leave truncated files. */
-  private writeJsonAtomic(filePath: string, data: unknown): void {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const tmpPath = filePath + '.' + randomUUID() + '.tmp';
-    try {
-      fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), { flag: 'wx', mode: 0o600 });
-      fs.renameSync(tmpPath, filePath);
-    } finally { fs.rmSync(tmpPath, { force: true }); }
+    return this.locks.withProjectLease(projectId, operation, signal);
   }
 
   /**
@@ -220,7 +165,7 @@ export class ProjectManager {
     }
     const controller = new AbortController();
     this.installControllers.set(projectId, controller);
-    const run = this.withProjectLock(projectId, () =>
+    const run = this.locks.withProjectLock(projectId, () =>
       this.doInstall(owner, repo, projectId, searchResult, llmClient, onProgress, controller.signal, extras),
     ).finally(() => {
       if (this.installControllers.get(projectId) === controller) {
@@ -332,7 +277,7 @@ export class ProjectManager {
           webApp,
         };
         signal.throwIfAborted();
-        this.publishInstallation(stagingDir, meta);
+        this.publisher.publishInstallation(stagingDir, meta);
         published = true;
         send('complete', 'Web application installed and ready to launch!');
         return this.getMeta(projectId)!;
@@ -358,7 +303,7 @@ export class ProjectManager {
           projectType: 'cli',
         };
         signal.throwIfAborted();
-        this.publishInstallation(stagingDir, meta);
+        this.publisher.publishInstallation(stagingDir, meta);
         published = true;
         send('complete', reason, true);
         return this.getMeta(projectId)!;
@@ -424,7 +369,7 @@ export class ProjectManager {
           commitSha,
           schemaSource: bundled ? 'catalog' : 'registry',
           projectType: 'cli',
-          analyzerCommand: native ? [native.binary] : this.buildAnalyzerCommand(stack, knownEntry),
+          analyzerCommand: native ? [native.binary] : buildAnalyzerCommand(stack, knownEntry),
           ...(native ? {
             executionMode: 'native' as const,
             nativeBinary: native.binary,
@@ -443,7 +388,7 @@ export class ProjectManager {
         }
 
         signal.throwIfAborted();
-        this.publishInstallation(stagingDir, meta, verified.schema);
+        this.publisher.publishInstallation(stagingDir, meta, verified.schema);
         published = true;
         send('complete', meta.supportTier === 'unsupported' ? 'Installed, but verification found compatibility problems.' : `Ready to use! (${meta.supportTier === 'verified' ? 'Verified' : 'Compatible'} template)`, meta.status === 'unsupported');
         return this.getMeta(projectId)!;
@@ -484,7 +429,7 @@ export class ProjectManager {
         dump = await analyzer.analyze(
           repoDir,
           imageTag,
-          this.buildAnalyzerCommand(stack, knownEntry),
+          buildAnalyzerCommand(stack, knownEntry),
           signal,
         );
       }
@@ -546,7 +491,7 @@ export class ProjectManager {
         schemaSource,
         analyzerCommand: useNative && nativeBinary
           ? [nativeBinary]
-          : this.buildAnalyzerCommand(stack, knownEntry),
+          : buildAnalyzerCommand(stack, knownEntry),
         projectType: 'cli',
         ...(useNative && nativeBinary ? {
           executionMode: 'native' as const,
@@ -570,7 +515,7 @@ export class ProjectManager {
       }
 
       signal.throwIfAborted();
-      this.publishInstallation(stagingDir, meta, verifiedSchema);
+      this.publisher.publishInstallation(stagingDir, meta, verifiedSchema);
       published = true;
       send('complete', meta.status === 'ready' ? 'Ready to use!' : meta.supportReason ?? 'Setup is incomplete.', meta.status !== 'ready');
       return this.getMeta(projectId)!;
@@ -582,7 +527,7 @@ export class ProjectManager {
       }
       keepStagingDir = err instanceof ProjectRollbackError;
       const msg = err instanceof Error ? err.message : String(err);
-      try { this.installState.fail(projectId, msg, this.classifyInstallError(msg)); } catch { /* Progress is advisory. */ }
+      try { this.installState.fail(projectId, msg, classifyInstallError(msg)); } catch { /* Progress is advisory. */ }
       send('error', `Installation failed: ${msg}`);
 
       // Save failed meta so we can show the error in the library
@@ -606,7 +551,7 @@ export class ProjectManager {
       throw err;
     } finally {
       if (!published && builtImage) await this.docker.removeImage(imageTag).catch(() => {});
-      if (!keepStagingDir) await this.removeStagingDir(stagingDir);
+      if (!keepStagingDir) await removeStagingDir(stagingDir);
     }
   }
 
@@ -616,7 +561,7 @@ export class ProjectManager {
     llmClient: ILLMClient,
     onProgress: (event: InstallProgressEvent) => void,
   ): Promise<UISchema> {
-    return this.withCancelableProjectOperation(projectId, (signal) => this.doGenerateSchema(projectId, llmClient, onProgress, signal));
+    return this.locks.withCancelableProjectOperation(projectId, (signal) => this.doGenerateSchema(projectId, llmClient, onProgress, signal));
   }
 
   private async doGenerateSchema(
@@ -633,7 +578,7 @@ export class ProjectManager {
       signal?.throwIfAborted();
       const updated = await this.generateVerifiedSchema(meta, llmClient, send, signal);
       signal?.throwIfAborted();
-      await this.publishVerifiedSchema(updated.meta, updated.schema);
+      await this.publisher.publishVerifiedSchema(updated.meta, updated.schema);
       send('complete', 'Interface ready!');
       return updated.schema;
     } catch (error) {
@@ -702,7 +647,7 @@ export class ProjectManager {
         this.metadataCache.set(metaPath, meta);
       }
       const copy = structuredClone(meta);
-      if (this.readRollbackBackup(projectId, path.join(this.getProjectDir(projectId), '.previous'))) copy.canRollback = true;
+      if (this.publisher.readRollbackBackup(projectId, path.join(this.getProjectDir(projectId), '.previous'))) copy.canRollback = true;
       else delete copy.canRollback;
       return copy;
     } catch {
@@ -725,7 +670,7 @@ export class ProjectManager {
 
   /** Save a response from an async edit only if its input is still installed. */
   async saveEditedSchema(meta: ProjectMeta, original: UISchema, edited: UISchema): Promise<UISchema> {
-    return this.withProjectLock(meta.projectId, async () => {
+    return this.locks.withProjectLock(meta.projectId, async () => {
       if (!isDeepStrictEqual(this.getMeta(meta.projectId), meta) ||
           !isDeepStrictEqual(this.getSchema(meta.projectId), original)) {
         throw new Error('The saved setup changed. Reopen the project and try again.');
@@ -745,7 +690,7 @@ export class ProjectManager {
         }
       }
       // A fixture for the previous command cannot attest to an edit.
-      await this.publishVerifiedSchema({
+      await this.publisher.publishVerifiedSchema({
         ...meta, schemaSource: 'llm', supportTier: 'experimental',
         supportReason: 'Edited locally. The previous fixture no longer applies.', verification: undefined,
       }, schema);
@@ -761,18 +706,18 @@ export class ProjectManager {
   }
 
   async uninstall(projectId: string): Promise<void> {
-    await this.withProjectLock(projectId, () => this.doUninstall(projectId));
+    await this.locks.withProjectLock(projectId, () => this.doUninstall(projectId));
   }
 
   private async doUninstall(projectId: string): Promise<void> {
     const meta = this.getMeta(projectId);
     this.webApps.stop(projectId);
-    if (meta?.executionMode !== 'native' && this.ownedImageTag(projectId, meta?.dockerImage)) {
+    if (meta?.executionMode !== 'native' && ownedImageTag(projectId, meta?.dockerImage)) {
       await this.docker.removeImage(meta!.dockerImage);
     }
-    const previous = this.readRollbackBackup(projectId, path.join(this.getProjectDir(projectId), '.previous'))?.meta;
+    const previous = this.publisher.readRollbackBackup(projectId, path.join(this.getProjectDir(projectId), '.previous'))?.meta;
     if (previous && previous.executionMode !== 'native' && previous.dockerImage !== meta?.dockerImage &&
-        this.ownedImageTag(projectId, previous.dockerImage)) {
+        ownedImageTag(projectId, previous.dockerImage)) {
       await this.docker.removeImage(previous.dockerImage);
     }
 
@@ -791,7 +736,7 @@ export class ProjectManager {
   }
 
   async launch(projectId: string): Promise<string> {
-    return this.withProjectLock(projectId, async () => {
+    return this.locks.withProjectLock(projectId, async () => {
       const meta = this.getMeta(projectId);
       if (!meta) throw new Error(`Project "${projectId}" not found.`);
       if (meta.projectType !== 'web-app' || !meta.webApp) {
@@ -824,6 +769,17 @@ export class ProjectManager {
     return this.nativeInstall.cancel(projectId) || !!controller || !!generation;
   }
 
+  /** Cancel every setup, generation and tool install in progress, for use at quit. */
+  cancelAllInstallations(): void {
+    const projectIds = new Set([
+      ...this.installControllers.keys(),
+      ...this.generationControllers.keys(),
+      ...this.listInstalled().map((meta) => meta.projectId),
+    ]);
+    for (const projectId of projectIds) this.cancelInstallation(projectId);
+    this.nativeInstall.cancelAll();
+  }
+
   stopAllWebApps(): void {
     this.webApps.stopAll();
     this.launchedWebApps.clear();
@@ -831,27 +787,7 @@ export class ProjectManager {
 
   /** Check whether the upstream repo has new commits since the last install. */
   async checkForUpdates(projectId: string): Promise<{ hasUpdate: boolean; behindBy: number; checked: boolean }> {
-    return this.withProjectLock(projectId, () => this.doCheckForUpdates(projectId));
-  }
-
-  private async doCheckForUpdates(projectId: string): Promise<{ hasUpdate: boolean; behindBy: number; checked: boolean }> {
-    const meta = this.getMeta(projectId);
-    if (!meta?.repoDir) return { hasUpdate: false, behindBy: 0, checked: false };
-
-    try {
-      await execFileAsync('git', ['fetch', 'origin', '--quiet'], { cwd: meta.repoDir, timeout: 60_000 });
-      const { stdout } = await execFileAsync(
-        'git',
-        ['rev-list', 'HEAD..origin/HEAD', '--count'],
-        { cwd: meta.repoDir, timeout: 15_000 },
-      );
-      const behindBy = parseInt(stdout.trim(), 10) || 0;
-      return { hasUpdate: behindBy > 0, behindBy, checked: true };
-    } catch {
-      // Distinguish "checked, up to date" from "could not check" so the UI
-      // never tells the user they are current when the check itself failed.
-      return { hasUpdate: false, behindBy: 0, checked: false };
-    }
+    return this.locks.withProjectLock(projectId, () => checkProjectForUpdates({ getMeta: (id) => this.getMeta(id) }, projectId));
   }
 
   /** Stage and verify an update before replacing the installed project. */
@@ -860,239 +796,27 @@ export class ProjectManager {
     llmClient: ILLMClient,
     onProgress: (event: InstallProgressEvent) => void,
   ): Promise<UISchema> {
-    return this.withCancelableProjectOperation(projectId, (signal) => this.doApplyUpdate(projectId, llmClient, onProgress, signal));
+    return this.locks.withCancelableProjectOperation(projectId, (signal) => applyProjectUpdate(this.updateHost(), projectId, llmClient, onProgress, signal));
   }
 
-  private async doApplyUpdate(
-    projectId: string,
-    llmClient: ILLMClient,
-    onProgress: (event: InstallProgressEvent) => void,
-    signal?: AbortSignal,
-  ): Promise<UISchema> {
-    const meta = this.getMeta(projectId);
-    if (!meta) throw new Error(`Project "${projectId}" not found`);
-    if (meta.projectType === 'web-app' || meta.executionMode === 'web') {
-      throw new Error('This update is only available for command-line projects.');
-    }
-
-    const projectDir = this.getProjectDir(projectId);
-    const repoDir = path.join(projectDir, 'repo');
-    if (!fs.lstatSync(repoDir).isDirectory() || !fs.lstatSync(path.join(repoDir, '.git')).isDirectory()) {
-      throw new Error('The installed repository cannot be staged for an update.');
-    }
-    const stagingDir = fs.mkdtempSync(path.join(projectDir, '.update-'));
-    const stagedRepo = path.join(stagingDir, 'repo');
-    let candidateImage: string | undefined;
-    let published = false;
-    let keepStagingDir = false;
-    const send = this.reportProgress(projectId, onProgress);
-    try {
-      send('cloning', 'Preparing the repository update…');
-      await fs.promises.cp(repoDir, stagedRepo, { recursive: true, verbatimSymlinks: true });
-      signal?.throwIfAborted();
-      await execFileAsync('git', ['pull', 'origin', '--ff-only'], { cwd: stagedRepo, timeout: 60_000, signal });
-      const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: stagedRepo, timeout: 5_000, signal });
-      const commitSha = stdout.trim();
-
-      const nativeBinary = meta.executionMode === 'docker' ? undefined : meta.nativeBinary;
-      const stack = StackDetector.detect(stagedRepo);
-      const analyzerCommand = nativeBinary ? [nativeBinary] : this.buildAnalyzerCommand(stack, KnownToolRegistry.lookup(projectId));
-      if (!nativeBinary) {
-        send('building', 'Building the updated Docker image…');
-        candidateImage = `gui-bridge-${meta.projectId.toLowerCase()}:${randomUUID()}`;
-        await this.imageBuilder.buildForProject(projectId, stagedRepo, stack, (line) => send('building', line), candidateImage, signal);
-      }
-
-      const updated = await this.generateVerifiedSchema({
-        ...meta,
-        analyzerCommand,
-        commitSha,
-        dockerImage: candidateImage ?? meta.dockerImage,
-        installedAt: new Date().toISOString(),
-        repoDir: stagedRepo,
-      }, llmClient, send, signal);
-      signal?.throwIfAborted();
-      this.publishInstallation(stagingDir, updated.meta, updated.schema);
-      published = true;
-
-      if (candidateImage && meta.dockerImage && meta.dockerImage !== candidateImage) {
-        await this.retainRollbackImage(projectDir, meta.dockerImage);
-      }
-      send('complete', 'Updated!');
-      return updated.schema;
-    } catch (error) {
-      keepStagingDir = error instanceof ProjectRollbackError;
-      const message = error instanceof Error ? error.message : String(error);
-      send('error', message);
-      throw error;
-    } finally {
-      if (!published && candidateImage) {
-        await this.docker.removeImage(candidateImage).catch(() => {});
-      }
-      if (!keepStagingDir) await this.removeStagingDir(stagingDir);
-    }
-  }
-
-  /** Retag the previous image before releasing its public name. On any failure
-   * leave the original tag in place so the backup remains runnable. */
-  private async retainRollbackImage(projectDir: string, original: string): Promise<void> {
-    const projectId = path.basename(projectDir);
-    if (!this.ownedImageTag(projectId, original) || !this.readRollbackBackup(projectId, path.join(projectDir, '.previous'))) return;
-    const repository = `gui-bridge-${path.basename(projectDir).toLowerCase()}`;
-    const tag = `rollback-${randomUUID()}`;
-    const alias = `${repository}:${tag}`;
-    const backupDir = path.join(projectDir, '.previous');
-    const metaPath = path.join(backupDir, 'previous-2');
-    const schemaPath = path.join(backupDir, 'previous-1');
-    let originalSchema: UISchema | undefined;
-    try {
-      await this.docker.tagImage(original, repository, tag);
-      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as ProjectMeta;
-      if (fs.existsSync(schemaPath)) {
-        const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8')) as UISchema;
-        originalSchema = schema;
-        this.writeJsonAtomic(schemaPath, { ...schema, dockerImage: alias });
-      }
-      this.writeJsonAtomic(metaPath, { ...meta, dockerImage: alias });
-      await this.docker.removeImage(original);
-    } catch {
-      // If the metadata write failed, keep the backup pointing at the
-      // original tag. The original image has not yet been removed.
-      if (originalSchema) {
-        try {
-          const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as ProjectMeta;
-          if (meta.dockerImage === original) this.writeJsonAtomic(schemaPath, originalSchema);
-        } catch { /* Leave both image tags available for recovery. */ }
-      }
-    }
-  }
-
-  /** Only remove tags created for this project. A damaged metadata file must
-   * never authorize removal of an arbitrary Docker image. */
-  private ownedImageTag(projectId: string, image: unknown): image is string {
-    if (typeof image !== 'string') return false;
-    const base = `gui-bridge-${projectId.toLowerCase()}`;
-    if (image === base) return true;
-    if (!image.startsWith(base + ':')) return false;
-    return /^(?:rollback-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(image.slice(base.length + 1));
-  }
-
-  /** Read fixed backup paths only. Stored paths are checked against the
-   * project's canonical locations before they can be used for restoration. */
-  private readRollbackBackup(projectId: string, dir: string): { meta: ProjectMeta; schema?: UISchema } | null {
-    try {
-      const projectDir = this.getProjectDir(projectId);
-      if (!fs.lstatSync(dir).isDirectory() ||
-          !fs.lstatSync(path.join(dir, 'previous-0')).isDirectory() ||
-          !fs.lstatSync(path.join(dir, 'previous-2')).isFile()) return null;
-      const meta = JSON.parse(fs.readFileSync(path.join(dir, 'previous-2'), 'utf8')) as ProjectMeta;
-      if (meta.projectId !== projectId || meta.status !== 'ready' ||
-          typeof meta.owner !== 'string' || typeof meta.repo !== 'string' ||
-          !OWNER_RE.test(meta.owner) || !REPO_RE.test(meta.repo) ||
-          `${meta.owner}--${meta.repo}` !== projectId ||
-          meta.fullName !== `${meta.owner}/${meta.repo}` ||
-          (meta.projectType !== undefined && !['cli', 'web-app'].includes(meta.projectType)) ||
-          (meta.executionMode !== undefined && !['native', 'docker', 'web'].includes(meta.executionMode)) ||
-          meta.repoDir !== path.join(projectDir, 'repo') ||
-          typeof meta.dockerImage !== 'string' || typeof meta.installedAt !== 'string' ||
-          typeof meta.fullName !== 'string' || typeof meta.description !== 'string' ||
-          typeof meta.language !== 'string' || !Number.isFinite(meta.stars)) return null;
-      if (meta.projectType === 'web-app' || meta.executionMode === 'web') {
-        const app = meta.webApp;
-        if (meta.projectType !== 'web-app' || meta.executionMode !== 'web' ||
-            meta.dockerImage !== '' ||
-            app?.packageManager !== 'npm' || !['dev', 'start', 'serve', 'preview'].includes(app.startScript) ||
-            (app.setupScript !== undefined && app.setupScript !== 'setup:local') ||
-            !fs.lstatSync(path.join(dir, 'previous-0', 'package.json')).isFile() ||
-            meta.schemaPath !== undefined) return null;
-        const detected = WebAppDetector.detect(path.join(dir, 'previous-0'));
-        if (!detected || detected.startScript !== app.startScript || detected.setupScript !== app.setupScript) return null;
-        return { meta };
-      }
-      if (meta.schemaPath !== path.join(projectDir, 'schema.json') ||
-          !fs.lstatSync(path.join(dir, 'previous-1')).isFile()) return null;
-      const schema = JSON.parse(fs.readFileSync(path.join(dir, 'previous-1'), 'utf8')) as UISchema;
-      if (schema.projectId !== projectId) return null;
-      if (meta.executionMode === 'native') {
-        if (typeof meta.nativeBinary !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(meta.nativeBinary) ||
-            schema.dockerImage !== 'native:' + meta.nativeBinary) return null;
-      } else if (!this.ownedImageTag(projectId, meta.dockerImage) || schema.dockerImage !== meta.dockerImage) return null;
-      this.schemaValidator.validateForStorage(schema);
-      return { meta, schema };
-    } catch { return null; }
-  }
-
-  /** Publish the verified repository, schema and metadata together. */
-  private publishInstallation(stagingDir: string, meta: ProjectMeta, schema?: UISchema): void {
-    const projectDir = this.getProjectDir(meta.projectId);
-    const url = this.launchedWebApps.get(meta.projectId);
-    if (url && this.webApps.ownsUrl(meta.projectId, url)) {
-      throw new Error('Stop the running web application before replacing it.');
-    }
-    const current = this.getMeta(meta.projectId);
-    if (current?.status === 'ready' && (meta.status !== 'ready' || (meta.projectType !== 'web-app' && !schema))) {
-      throw new Error('The replacement is incomplete. Your existing installation was kept.');
-    }
-    const backupDir = path.join(projectDir, '.previous');
-    const olderDir = path.join(projectDir, `.older-${randomUUID()}`);
-    const stagedMeta = path.join(stagingDir, 'meta.json');
-    const stagedSchema = path.join(stagingDir, 'schema.json');
-    const schemaPath = path.join(projectDir, 'schema.json');
-    this.writeJsonAtomic(stagedMeta, {
-      ...meta,
-      repoDir: path.join(projectDir, 'repo'),
-      schemaPath: schema ? schemaPath : undefined,
-    });
-    if (schema) {
-      this.schemaValidator.validateForStorage(schema);
-      this.writeJsonAtomic(stagedSchema, schema);
-    }
-    const hadPrevious = !!this.getMeta(meta.projectId);
-    const hadBackup = fs.existsSync(backupDir);
-    const priorBackup = hadBackup ? this.readRollbackBackup(meta.projectId, backupDir) : null;
-    if (hadBackup) fs.renameSync(backupDir, olderDir);
-    try {
-      fs.mkdirSync(backupDir);
-      publishProjectFiles(stagingDir, [
-        { staged: meta.repoDir, target: path.join(projectDir, 'repo') },
-        { staged: schema ? stagedSchema : undefined, target: schemaPath },
-        { staged: stagedMeta, target: path.join(projectDir, 'meta.json') },
-      ], backupDir);
-    } catch (error) {
-      if (!(error instanceof ProjectRollbackError)) {
-        fs.rmSync(backupDir, { recursive: true, force: true });
-        if (hadBackup) fs.renameSync(olderDir, backupDir);
-      }
-      throw error;
-    } finally {
-      this.metadataCache.delete(path.join(projectDir, 'meta.json'));
-    }
-    const validBackup = hadPrevious && this.readRollbackBackup(meta.projectId, backupDir);
-    if (!validBackup) {
-      try {
-        fs.rmSync(backupDir, { recursive: true, force: true });
-        if (hadBackup && priorBackup) fs.renameSync(olderDir, backupDir);
-      } catch { /* Published successfully. */ }
-      if (hadBackup && priorBackup) return;
-    }
-    if (hadBackup) {
-      try {
-        const obsolete = priorBackup?.meta;
-        if (obsolete && obsolete.executionMode !== 'native' && this.ownedImageTag(meta.projectId, obsolete.dockerImage) &&
-            obsolete.dockerImage !== current?.dockerImage && obsolete.dockerImage !== meta.dockerImage) {
-          void this.docker.removeImage(obsolete.dockerImage).catch(() => {});
-        }
-      } catch { /* An incomplete backup may have no image. */ }
-      try { fs.rmSync(olderDir, { recursive: true, force: true }); } catch { /* Published successfully. */ }
-    }
+  private updateHost(): UpdateHost {
+    return {
+      docker: this.docker,
+      imageBuilder: this.imageBuilder,
+      publisher: this.publisher,
+      getMeta: (projectId) => this.getMeta(projectId),
+      getProjectDir: (projectId) => this.getProjectDir(projectId),
+      reportProgress: (projectId, onProgress) => this.reportProgress(projectId, onProgress),
+      generateVerifiedSchema: (meta, llmClient, send, signal) => this.generateVerifiedSchema(meta, llmClient, send, signal),
+    };
   }
 
   /** Restore the previous installation, retaining the current one for another rollback. */
   async rollback(projectId: string): Promise<ProjectMeta> {
-    return this.withProjectLock(projectId, async () => {
+    return this.locks.withProjectLock(projectId, async () => {
       const projectDir = this.getProjectDir(projectId);
       const backupDir = path.join(projectDir, '.previous');
-      const backup = this.readRollbackBackup(projectId, backupDir);
+      const backup = this.publisher.readRollbackBackup(projectId, backupDir);
       if (!backup) throw new Error('No valid previous installation is available.');
       const { meta, schema } = backup;
       const stagingDir = fs.mkdtempSync(path.join(projectDir, '.rollback-'));
@@ -1100,53 +824,15 @@ export class ProjectManager {
       try {
         const repoDir = path.join(stagingDir, 'repo');
         await fs.promises.cp(path.join(backupDir, 'previous-0'), repoDir, { recursive: true, verbatimSymlinks: true });
-        this.publishInstallation(stagingDir, { ...meta, repoDir }, schema);
+        this.publisher.publishInstallation(stagingDir, { ...meta, repoDir }, schema);
         return this.getMeta(projectId)!;
       } catch (error) {
         keep = error instanceof ProjectRollbackError;
         throw error;
       } finally {
-        if (!keep) await this.removeStagingDir(stagingDir);
+        if (!keep) await removeStagingDir(stagingDir);
       }
     });
-  }
-
-  private async publishVerifiedSchema(meta: ProjectMeta, schema: UISchema): Promise<void> {
-    const stagingDir = fs.mkdtempSync(path.join(this.getProjectDir(meta.projectId), '.schema-'));
-    let keepStagingDir = false;
-    try {
-      this.publishStagedProject(meta, schema, stagingDir);
-    } catch (error) {
-      keepStagingDir = error instanceof ProjectRollbackError;
-      throw error;
-    } finally {
-      if (!keepStagingDir) await this.removeStagingDir(stagingDir);
-    }
-  }
-
-  private publishStagedProject(
-    meta: ProjectMeta,
-    schema: UISchema,
-    stagingDir: string,
-    files: { staged: string; target: string }[] = [],
-  ): void {
-    const projectDir = this.getProjectDir(meta.projectId);
-    const schemaPath = path.join(projectDir, 'schema.json');
-    const metaPath = path.join(projectDir, 'meta.json');
-    const stagedSchema = path.join(stagingDir, 'schema.json');
-    const stagedMeta = path.join(stagingDir, 'meta.json');
-    this.schemaValidator.validateForStorage(schema);
-    this.writeJsonAtomic(stagedSchema, schema);
-    this.writeJsonAtomic(stagedMeta, { ...meta, schemaPath });
-    try {
-      publishProjectFiles(stagingDir, [...files, { staged: stagedSchema, target: schemaPath }, { staged: stagedMeta, target: metaPath }]);
-    } finally {
-      this.metadataCache.delete(metaPath);
-    }
-  }
-
-  private async removeStagingDir(stagingDir: string): Promise<void> {
-    await fs.promises.rm(stagingDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
 
   private reportProgress(projectId: string, onProgress: (event: InstallProgressEvent) => void): SmokeContext['send'] {
@@ -1157,27 +843,6 @@ export class ProjectManager {
     };
   }
 
-  /**
-   * How CLUI can install this tool by itself on this machine: a pinned binary
-   * download, a Python package through the bundled uv, or an npm package
-   * through the bundled Node.js. Null when none applies.
-   */
-  private managedInstallFor(projectKey: string): ((key: string, onLog: (message: string) => void) => Promise<string>) | null {
-    const binary = findManagedTool(projectKey);
-    if (binary && this.managedTools.canInstall(binary)) {
-      return (key, onLog) => this.managedTools.install(binary, key, onLog);
-    }
-    const python = findManagedPythonTool(projectKey);
-    if (python && this.pythonTools.canInstall()) {
-      return (key, onLog) => this.pythonTools.install(python, key, onLog);
-    }
-    const node = findManagedNodeTool(projectKey);
-    if (node && this.nodeTools.canInstall()) {
-      return (key, onLog) => this.nodeTools.install(node, key, onLog);
-    }
-    return null;
-  }
-
   private async checkDockerImage(tag: string, signal: AbortSignal): Promise<boolean> {
     const health = await this.docker.checkHealth();
     signal.throwIfAborted();
@@ -1185,90 +850,19 @@ export class ProjectManager {
     return this.docker.imageExists(tag, signal);
   }
 
-  /**
-   * Native-first runtime setup for known tools. Returns the verified binary,
-   * or null when the project should use Docker instead.
-   */
-  private async prepareNativeRuntime(
+  private prepareNativeRuntime(
     knownEntry: KnownToolEntry | null | undefined,
     projectId: string,
     send: (stage: InstallProgressEvent['stage'], message: string) => void,
     signal?: AbortSignal,
   ): Promise<{ binary: string; version: string } | null> {
-    if (!knownEntry) return null;
-
-    send('installing', `Checking if ${knownEntry.binary} is already installed…`);
-    signal?.throwIfAborted();
-    const alreadyInstalled = await this.nativeInstall.isInstalled(knownEntry.binary, knownEntry.verifyArgs, signal);
-    signal?.throwIfAborted();
-    const download = alreadyInstalled.installed ? null : this.managedInstallFor(knownEntry.projectKey);
-    const canDownload = !!download;
-    const pm = alreadyInstalled.installed ? null : await this.nativeInstall.pickPackageManager(knownEntry.install);
-    signal?.throwIfAborted();
-    const hasNativeRoute = alreadyInstalled.installed || canDownload || !!pm;
-    const mode = chooseInstallMode({
-      knownTool: true,
-      binaryInstalled: alreadyInstalled.installed,
-      managedDownloadAvailable: canDownload,
-      packageManagerAvailable: !!pm,
-      // Only probe Docker when it is actually the fallback.
-      dockerAvailable: hasNativeRoute ? false : (await this.docker.checkHealth()).ok,
-    });
-
-    signal?.throwIfAborted();
-    if (mode === 'docker') return null;
-    if (mode === null) {
-      throw new Error(
-        `Cannot install ${knownEntry.binary}: CLUI has no download for it on this computer and found no supported package manager. ` +
-        `Install Homebrew (macOS) or Docker Desktop and try again.`,
-      );
-    }
-
-    if (alreadyInstalled.installed) {
-      send('installing', `${knownEntry.binary} already installed (${alreadyInstalled.version ?? 'ok'}) ✓`);
-    } else {
-      let installed = false;
-      if (download) {
-        // Order: CLUI's own pinned download first, then a package manager.
-        try {
-          await download(projectId, (message) => send('installing', message));
-          installed = true;
-        } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          signal?.throwIfAborted();
-          // A cancel must stop the install, not continue into another route.
-          if (/cancel/i.test(message) || !pm) throw new Error(`Could not download ${knownEntry.binary}: ${message}`);
-          send('installing', `Download failed (${message}) — trying ${pm} instead…`);
-        }
-      }
-      if (!installed) {
-        signal?.throwIfAborted();
-        send('installing', `Installing ${knownEntry.binary} via ${pm}…`);
-        signal?.throwIfAborted();
-        const result = await this.nativeInstall.install(
-          knownEntry,
-          (_stream, line) => send('installing', line),
-          projectId,
-        );
-        if (!result.ok) {
-          throw new Error(`Installation failed: ${result.error}`);
-        }
-      }
-    }
-
-    signal?.throwIfAborted();
-    const verified = await this.nativeInstall.verify(knownEntry, signal);
-    signal?.throwIfAborted();
-    if (!verified) {
-      throw new Error(`Could not verify ${knownEntry.binary} after install. Please check your installation.`);
-    }
-    send('installing', `${knownEntry.binary} ${verified} ready ✓`);
-    return { binary: knownEntry.binary, version: verified };
+    const { docker, nativeInstall, managedTools, pythonTools, nodeTools } = this;
+    return prepareNativeRuntime({ docker, nativeInstall, managedTools, pythonTools, nodeTools }, knownEntry, projectId, send, signal);
   }
 
   private saveMeta(meta: ProjectMeta): void {
     const metaPath = path.join(this.getProjectDir(meta.projectId), 'meta.json');
-    this.writeJsonAtomic(metaPath, meta);
+    writeJsonAtomic(metaPath, meta);
     this.metadataCache.delete(metaPath);
   }
 
@@ -1363,16 +957,6 @@ export class ProjectManager {
     }
   }
 
-  private classifyInstallError(message: string): 'network' | 'runtime' | 'analysis' | 'generation' | 'filesystem' | 'unknown' {
-    const value = message.toLowerCase();
-    if (/network|fetch|clone|github|timeout|enotfound/.test(value)) return 'network';
-    if (/docker|homebrew|pip|npm|cargo|install/.test(value)) return 'runtime';
-    if (/analy|help|entrypoint/.test(value)) return 'analysis';
-    if (/schema|ai|model|api key|generat/.test(value)) return 'generation';
-    if (/enoent|eacces|permission|disk|filesystem/.test(value)) return 'filesystem';
-    return 'unknown';
-  }
-
   private withLegacySupportTier(meta: ProjectMeta): ProjectMeta {
     if (meta.supportTier) return meta;
     return {
@@ -1391,17 +975,5 @@ export class ProjectManager {
       return resolved;
     }
     throw new Error('Invalid project id.');
-  }
-
-  private buildAnalyzerCommand(
-    stack: ReturnType<typeof StackDetector.detect>,
-    knownEntry: KnownToolEntry | null,
-  ): string[] | undefined {
-    if (knownEntry) {
-      return [knownEntry.binary];
-    }
-    // A package can expose a console script even when python -m does nothing.
-    if (stack.language === 'python' && stack.consoleScript) return [stack.consoleScript];
-    return stack.analyzerCommand;
   }
 }

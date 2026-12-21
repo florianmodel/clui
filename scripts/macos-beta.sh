@@ -32,6 +32,11 @@ await builder.build({
     ...build,
     directories: { ...build.directories, output: process.env.CLUI_BETA_OUT },
     forceCodeSigning: true,
+    mac: {
+      ...build.mac,
+      entitlements: 'build/entitlements.mac.release.plist',
+      entitlementsInherit: 'build/entitlements.mac.release.plist',
+    },
     dmg: { ...build.dmg, sign: true },
   },
 });
@@ -56,6 +61,9 @@ inspect_image() (
   codesign --verify --deep --strict --verbose=2 "$app"
   codesign -d --xml --entitlements - "$app" > "$out/signed-entitlements.plist"
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "$out/signed-entitlements.plist")" == true ]]
+  if /usr/libexec/PlistBuddy -c 'Print :com.apple.security.cs.disable-library-validation' "$out/signed-entitlements.plist" >/dev/null 2>&1; then
+    echo 'Library validation is turned off in the signed app.' >&2; exit 1
+  fi
   xcrun stapler validate "$app"
   spctl --assess --type execute --verbose=2 "$app"
   arch=$(lipo -archs "$app/Contents/MacOS/CLUI")

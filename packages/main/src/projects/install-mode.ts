@@ -1,3 +1,6 @@
+import type { StackDetector } from '../analyzer/StackDetector.js';
+import type { KnownToolEntry } from '../native/KnownToolRegistry.js';
+
 export type InstallMode = 'native' | 'docker';
 
 export interface InstallModeInputs {
@@ -28,4 +31,16 @@ export function chooseInstallMode(inputs: InstallModeInputs): InstallMode | null
   if (!inputs.knownTool) return 'docker';
   if (inputs.binaryInstalled || inputs.managedDownloadAvailable || inputs.packageManagerAvailable) return 'native';
   return inputs.dockerAvailable ? 'docker' : null;
+}
+
+export function buildAnalyzerCommand(
+  stack: ReturnType<typeof StackDetector.detect>,
+  knownEntry: KnownToolEntry | null,
+): string[] | undefined {
+  if (knownEntry) {
+    return [knownEntry.binary];
+  }
+  // A package can expose a console script even when python -m does nothing.
+  if (stack.language === 'python' && stack.consoleScript) return [stack.consoleScript];
+  return stack.analyzerCommand;
 }

@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { StackInfo } from '../analyzer/types.js';
 import { KnownToolRegistry } from '../native/KnownToolRegistry.js';
+import { executableSearchPath } from '../runtime/SystemPath.js';
 
 // Dockerfile map sourced from KnownToolRegistry (single source of truth)
 const KNOWN_TOOL_DOCKERFILES = KnownToolRegistry.toDockerfileMap();
@@ -72,6 +73,8 @@ export class ImageBuilder {
       signal?.throwIfAborted();
       const proc = spawn('docker', ['build', '-t', tag, '-f', dockerfilePath, contextPath], {
         stdio: ['ignore', 'pipe', 'pipe'],
+        // A Finder-launched app's PATH misses docker and its credential helpers.
+        env: { ...process.env, PATH: executableSearchPath() },
       });
       let timedOut = false;
       let killTimer: ReturnType<typeof setTimeout> | undefined;

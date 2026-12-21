@@ -10,7 +10,10 @@ export interface ExecuteOptions {
   /** Host directory where output files should be placed. If omitted, a temp dir is created. */
   outputDir?: string;
   env?: Record<string, string>;
+  /** Hard limit for the whole run. Default: 5 minutes, or none when idleTimeoutMs is set. */
   timeoutMs?: number;
+  /** Stop only after this long without any output from the tool. */
+  idleTimeoutMs?: number;
   signal?: AbortSignal;
   onStage?: (stage: 'preparing' | 'processing' | 'saving', completed?: number, total?: number) => void;
   /**

@@ -52,10 +52,20 @@ const DATA_EXTS = new Set(['.csv', '.tsv', '.json', '.xml', '.yaml', '.yml']);
 
 const TAGS_ATTR = 'com.apple.metadata:_kMDItemUserTags';
 const XATTR_BIN = '/usr/bin/xattr';
-const GET_FILE_INFO_BIN = '/usr/bin/GetFileInfo';
-const SET_FILE_BIN = '/usr/bin/SetFile';
+// stat and chflags ship with macOS. GetFileInfo/SetFile do not: they need the
+// Xcode command line tools.
+const STAT_BIN = '/usr/bin/stat';
+const CHFLAGS_BIN = '/usr/bin/chflags';
 const MDLS_BIN = '/usr/bin/mdls';
 const PLUTIL_BIN = '/usr/bin/plutil';
+const EXEC_TIMEOUT_MS = 5_000;
+
+const UF_IMMUTABLE = 0x2;
+const FINDER_INFO_ATTR = 'com.apple.FinderInfo';
+const FINDER_INFO_BYTES = 32;
+/** Offset of the big-endian uint16 Finder flags, and its "hide extension" bit. */
+const FINDER_FLAGS_OFFSET = 8;
+const HIDE_EXTENSION_FLAG = 0x0010;
 
 const SPOTLIGHT_KEYS: Array<{ key: string; label: string }> = [
   { key: 'kMDItemKind', label: 'Kind' },
@@ -308,26 +318,77 @@ class MacFileMetadataAdapter implements FileMetadataAdapter {
   applyChanges(filePath: string, changes: FileChanges): void {
     if (!this.supported) return;
 
-    if (changes.tags !== undefined) {
-      this.writeTags(filePath, changes.tags);
+    // A locked file refuses attribute writes: unlock first, lock last.
+    const wasLocked = changes.locked !== undefined && this.isLocked(filePath);
+    if (changes.locked !== undefined) this.setLocked(filePath, false);
+    try {
+      if (changes.tags !== undefined) {
+        this.writeTags(filePath, changes.tags);
+      }
+      if (changes.hideExtension !== undefined) {
+        this.setHideExtension(filePath, changes.hideExtension);
+      }
+    } catch (error) {
+      if (wasLocked) this.setLocked(filePath, true);
+      throw error;
     }
-    if (changes.locked !== undefined) {
-      this.setFinderFlag(filePath, 'L', changes.locked);
-    }
-    if (changes.hideExtension !== undefined) {
-      this.setFinderFlag(filePath, 'E', changes.hideExtension);
-    }
+    if (changes.locked) this.setLocked(filePath, true);
   }
 
+  /** Never throws: an attribute that cannot be read is shown as off. */
   private readFinderAttributes(filePath: string): { locked: boolean; hideExtension: boolean } {
-    const output = this.execText(GET_FILE_INFO_BIN, [filePath]);
-    const marker = 'attributes:';
-    const idx = output.indexOf(marker);
-    const attributes = idx === -1 ? '' : output.slice(idx + marker.length).trim();
-    return {
-      locked: attributes.includes('L'),
-      hideExtension: attributes.includes('E'),
-    };
+    let locked = false;
+    let hideExtension = false;
+    try {
+      locked = this.isLocked(filePath);
+    } catch {
+      // Leave as unlocked.
+    }
+    try {
+      const info = this.readFinderInfo(filePath);
+      hideExtension = !!info && (info.readUInt16BE(FINDER_FLAGS_OFFSET) & HIDE_EXTENSION_FLAG) !== 0;
+    } catch {
+      // Leave as shown.
+    }
+    return { locked, hideExtension };
+  }
+
+  private isLocked(filePath: string): boolean {
+    const flags = Number(this.execText(STAT_BIN, ['-L', '-f', '%Uf', filePath]));
+    return (flags & UF_IMMUTABLE) !== 0;
+  }
+
+  private setLocked(filePath: string, locked: boolean): void {
+    this.execText(CHFLAGS_BIN, [locked ? 'uchg' : 'nouchg', filePath]);
+  }
+
+  /** The file's 32-byte FinderInfo, or null when it has none. */
+  private readFinderInfo(filePath: string): Buffer | null {
+    let hex: string;
+    try {
+      hex = this.execText(XATTR_BIN, ['-px', FINDER_INFO_ATTR, filePath]);
+    } catch (error: unknown) {
+      if (String((error as { stderr?: unknown }).stderr).includes('No such xattr')) return null;
+      throw error;
+    }
+    const info = Buffer.alloc(FINDER_INFO_BYTES);
+    hexToBuffer(hex).copy(info);
+    return info;
+  }
+
+  private setHideExtension(filePath: string, hidden: boolean): void {
+    const existing = this.readFinderInfo(filePath);
+    const info = existing ?? Buffer.alloc(FINDER_INFO_BYTES);
+    const flags = info.readUInt16BE(FINDER_FLAGS_OFFSET);
+    const next = hidden ? flags | HIDE_EXTENSION_FLAG : flags & ~HIDE_EXTENSION_FLAG;
+    if (next === flags) return;
+    info.writeUInt16BE(next, FINDER_FLAGS_OFFSET);
+    // An all-zero FinderInfo is the same as none, and macOS drops it.
+    if (info.every((byte) => byte === 0)) {
+      if (existing) this.execText(XATTR_BIN, ['-d', FINDER_INFO_ATTR, filePath]);
+      return;
+    }
+    this.execText(XATTR_BIN, ['-wx', FINDER_INFO_ATTR, info.toString('hex'), filePath]);
   }
 
   private readSpotlightEntries(filePath: string): FileMetadataEntry[] {
@@ -373,7 +434,12 @@ class MacFileMetadataAdapter implements FileMetadataAdapter {
         } satisfies FileMetadataEntry;
       }
 
-      const hex = this.execText(XATTR_BIN, ['-px', name, filePath]);
+      let hex = '';
+      try {
+        hex = this.execText(XATTR_BIN, ['-px', name, filePath]);
+      } catch {
+        // Unreadable or removed meanwhile: shown as empty.
+      }
       const buffer = hexToBuffer(hex);
       const text = bufferToDisplayText(buffer);
       if (text !== null) {
@@ -406,6 +472,7 @@ class MacFileMetadataAdapter implements FileMetadataAdapter {
         {
           input: hexToBuffer(hex),
           encoding: 'utf8',
+          timeout: EXEC_TIMEOUT_MS,
         },
       );
       const parsed = JSON.parse(plist) as unknown;
@@ -430,7 +497,7 @@ class MacFileMetadataAdapter implements FileMetadataAdapter {
     const nextLabels = Array.from(new Set(tags.map((tag) => tag.trim()).filter((tag) => tag.length > 0)));
     if (nextLabels.length === 0) {
       try {
-        execFileSync(XATTR_BIN, ['-d', TAGS_ATTR, filePath]);
+        execFileSync(XATTR_BIN, ['-d', TAGS_ATTR, filePath], { timeout: EXEC_TIMEOUT_MS });
       } catch {
         // Ignore missing xattr errors.
       }
@@ -445,14 +512,10 @@ class MacFileMetadataAdapter implements FileMetadataAdapter {
     const binary = execFileSync(
       PLUTIL_BIN,
       ['-convert', 'binary1', '-o', '-', '--', '-'],
-      { input: xml },
+      { input: xml, timeout: EXEC_TIMEOUT_MS },
     );
 
-    execFileSync(XATTR_BIN, ['-wx', TAGS_ATTR, Buffer.from(binary).toString('hex'), filePath]);
-  }
-
-  private setFinderFlag(filePath: string, flag: 'E' | 'L', enabled: boolean): void {
-    execFileSync(SET_FILE_BIN, ['-a', enabled ? flag : flag.toLowerCase(), filePath]);
+    this.execText(XATTR_BIN, ['-wx', TAGS_ATTR, Buffer.from(binary).toString('hex'), filePath]);
   }
 
   private parseMdlsValue(output: string, key: string): string | null {
@@ -466,7 +529,11 @@ class MacFileMetadataAdapter implements FileMetadataAdapter {
   }
 
   private execText(command: string, args: string[]): string {
-    return execFileSync(command, args, { encoding: 'utf8' }).trim();
+    return execFileSync(command, args, {
+      encoding: 'utf8',
+      timeout: EXEC_TIMEOUT_MS,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
   }
 }
 

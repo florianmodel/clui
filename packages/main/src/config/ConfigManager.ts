@@ -6,6 +6,18 @@ import { getConfigPath, getSecretKeyPath } from '../paths.js';
 import { SecretVault, shouldUseKeychain } from './SecretVault.js';
 import { hasLLMKey, SECRET_CONFIG_FIELDS } from './llm-config.js';
 
+type ConfigFile =
+  | { kind: 'ok'; raw: Record<string, unknown> }
+  | { kind: 'missing' | 'unreadable' | 'damaged' };
+
+const READ_ATTEMPTS = 3;
+const READ_RETRY_MS = 50;
+
+/** Synchronous wait: settings are saved from handlers that cannot await. */
+function pause(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 /**
  * Persists app configuration to disk.
  *
@@ -44,34 +56,87 @@ export class ConfigManager {
   getConfig(): AppConfig {
     if (this.cachedConfig) return { ...this.cachedConfig };
     try {
-      const content = fs.readFileSync(this.configPath, 'utf8');
-      const raw = JSON.parse(content) as Record<string, unknown>;
-      this.needsResave = false;
-      this.cachedConfig = this.decryptKeys(raw);
-      if (this.needsResave) {
-        // Move the secrets to the backend this build should use. On an
-        // unsigned app this is what ends the per-launch Keychain prompt.
-        this.needsResave = false;
-        try { this.persist(this.cachedConfig); } catch { /* retried on the next save */ }
-      }
-      return { ...this.cachedConfig };
-    } catch (err: unknown) {
-      // Missing file = first run: cache the empty config. Any other error
-      // (EBUSY, EACCES, truncated read…) must NOT be cached — caching it would
-      // make the next setConfig() persist only its own fields and silently
-      // wipe the user's settings.
-      if (err instanceof Error && 'code' in err && (err as NodeJS.ErrnoException).code === 'ENOENT') {
-        this.cachedConfig = {};
-      }
+      const file = this.readConfigFile();
+      // Missing file = first run: cache the empty config. Any failed read is
+      // NOT cached, so a later call can still pick up the real settings.
+      if (file.kind === 'missing') this.cachedConfig = {};
+      if (file.kind !== 'ok') return {};
+      return { ...this.load(file.raw) };
+    } catch {
       return {};
     }
   }
 
+  /**
+   * Merge `updates` into the stored settings. Throws, without writing, when the
+   * existing file cannot be read: saving then would destroy what is in it.
+   */
   setConfig(updates: Partial<AppConfig>): void {
-    const existing = this.getConfig();
+    const existing = this.cachedConfig ?? this.loadForWrite();
     const updated = { ...existing, ...updates };
     this.persist(updated);
     this.cachedConfig = updated;
+  }
+
+  private load(raw: Record<string, unknown>): AppConfig {
+    this.needsResave = false;
+    const config = this.decryptKeys(raw);
+    this.cachedConfig = config;
+    if (this.needsResave) {
+      // Move the secrets to the backend this build should use. On an
+      // unsigned app this is what ends the per-launch Keychain prompt.
+      this.needsResave = false;
+      try { this.persist(config); } catch { /* retried on the next save */ }
+    }
+    return config;
+  }
+
+  private readConfigFile(): ConfigFile {
+    let content: string;
+    try {
+      content = fs.readFileSync(this.configPath, 'utf8');
+    } catch (error: unknown) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? { kind: 'missing' } : { kind: 'unreadable' };
+    }
+    try {
+      const raw: unknown = JSON.parse(content);
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        return { kind: 'ok', raw: raw as Record<string, unknown> };
+      }
+    } catch {
+      // Reported as damaged below.
+    }
+    return { kind: 'damaged' };
+  }
+
+  private loadForWrite(): AppConfig {
+    let file = this.readConfigFile();
+    for (let attempt = 1; file.kind === 'unreadable' && attempt < READ_ATTEMPTS; attempt += 1) {
+      pause(READ_RETRY_MS);
+      file = this.readConfigFile();
+    }
+    if (file.kind === 'missing') return {};
+    if (file.kind === 'ok') return this.load(file.raw);
+    if (file.kind === 'damaged') {
+      this.setAsideDamagedFile();
+      return {};
+    }
+    throw new Error('CLUI could not read its settings file, so nothing was saved. Please try again.');
+  }
+
+  /** Keep a damaged settings file for recovery by hand instead of overwriting it. */
+  private setAsideDamagedFile(): void {
+    const aside = `${this.configPath}.damaged-${Date.now()}`;
+    try {
+      fs.renameSync(this.configPath, aside);
+    } catch {
+      throw new Error('CLUI found its settings file damaged and could not move it aside, so nothing was saved.');
+    }
+    try {
+      fs.chmodSync(aside, 0o600);
+    } catch {
+      // Non-POSIX filesystems may not support chmod.
+    }
   }
 
   private persist(config: AppConfig): void {

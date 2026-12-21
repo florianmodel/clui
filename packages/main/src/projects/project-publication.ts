@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { randomUUID } from 'crypto';
 
 /** Leave backups available for recovery if the filesystem also rejects rollback. */
 export class ProjectRollbackError extends AggregateError {}
@@ -40,4 +41,28 @@ export function publishProjectFiles(
     }
     throw error;
   }
+}
+
+/** Write JSON via temp file + rename so crashes never leave truncated files. */
+export function writeJsonAtomic(filePath: string, data: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = filePath + '.' + randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), { flag: 'wx', mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+  } finally { fs.rmSync(tmpPath, { force: true }); }
+}
+
+export async function removeStagingDir(stagingDir: string): Promise<void> {
+  await fs.promises.rm(stagingDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+}
+
+/** Only remove tags created for this project. A damaged metadata file must
+ * never authorize removal of an arbitrary Docker image. */
+export function ownedImageTag(projectId: string, image: unknown): image is string {
+  if (typeof image !== 'string') return false;
+  const base = `gui-bridge-${projectId.toLowerCase()}`;
+  if (image === base) return true;
+  if (!image.startsWith(base + ':')) return false;
+  return /^(?:rollback-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(image.slice(base.length + 1));
 }

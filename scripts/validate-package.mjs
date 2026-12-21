@@ -4,6 +4,12 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { extractFile, listPackage } from '@electron/asar';
+import fusesModule from '@electron/fuses';
+
+const { FuseV1Options, getCurrentFuseWire } = fusesModule;
+// How a fuse is stored in the binary: the characters '0' and '1'.
+const OFF = 48;
+const ON = 49;
 
 const projectDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const project = JSON.parse(readFileSync(join(projectDir, 'package.json'), 'utf8'));
@@ -41,6 +47,15 @@ for (const app of apps) {
   }
   if (!info.CFBundleIconFile || !existsSync(join(app, 'Contents', 'Resources', info.CFBundleIconFile))) {
     throw new Error(`Packaged app icon is missing: ${app}`);
+  }
+  // The signed app must not double as a plain Node.js, nor load replaced code.
+  // The inspector stays on: the packaged benchmark drives the app through it.
+  const fuses = await getCurrentFuseWire(app);
+  for (const [name, state] of [
+    ['RunAsNode', OFF], ['EnableNodeOptionsEnvironmentVariable', OFF],
+    ['EnableEmbeddedAsarIntegrityValidation', ON], ['OnlyLoadAppFromAsar', ON],
+  ]) {
+    if (fuses[FuseV1Options[name]] !== state) throw new Error(`Electron fuse ${name} is not set as required: ${app}`);
   }
   const packaged = JSON.parse(extractFile(asar, 'package.json').toString('utf8'));
   if (packaged.version !== project.version || packaged.main !== project.main) throw new Error(`Incorrect packaged manifest: ${app}`);

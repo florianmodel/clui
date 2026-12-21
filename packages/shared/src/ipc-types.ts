@@ -729,6 +729,8 @@ export interface FolderRunResponse {
   runId?: string;
   action?: FolderAction;
   error?: string;
+  /** The person said no when CLUI asked. */
+  canceled?: boolean;
 }
 
 export interface FolderRunLogEvent {

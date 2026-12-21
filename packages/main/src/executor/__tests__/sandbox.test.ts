@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { randomUUID } from 'node:crypto';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import type { ResolvedExecution } from '@gui-bridge/shared';
 import { SYSTEM_READ_ROOTS, buildSandboxProfile, escapeSandboxString, sandboxAvailable, toolReadRoots } from '../sandbox-profile.js';
 import { workflowNeedsNetwork, type Workflow } from '@gui-bridge/shared';
@@ -133,7 +133,10 @@ describe('sandbox read rules', () => {
 
   it('keeps the network denied unless the job is allowed to use it', () => {
     expect(profileFor([])).toContain('(deny network*)');
-    expect(profileFor([], true)).not.toContain('network');
+    const online = profileFor([], true);
+    expect(online).not.toContain('(deny network*)');
+    // Even an online job may not talk to other programs' local sockets.
+    expect(online).toContain('(deny network-outbound (remote unix-socket))');
   });
 
   it('escapes hostile readable paths', () => {
@@ -288,6 +291,40 @@ describe.skipIf(process.platform !== 'darwin' || !sandboxAvailable())('sealed re
       expect(allowed.logs.join('\n')).toMatch(/internet allowed/);
     } finally {
       server.close();
+    }
+  });
+
+  it('cannot stop programs outside the run, but can stop its own', async () => {
+    const outside = spawn('/bin/sleep', ['20']);
+    try {
+      const { r } = await run(shell(`/bin/kill ${outside.pid}`));
+      expect(r.exitCode).not.toBe(0);
+      expect(outside.exitCode ?? outside.signalCode).toBeNull();
+      expect((await run(shell('sleep 20 & kill $!'))).r.exitCode).toBe(0);
+    } finally {
+      outside.kill();
+    }
+  });
+
+  it('cannot reach the clipboard', () => {
+    // Checked by rule only: a real probe would read what the person copied.
+    const profile = buildSandboxProfile({ readableDirs: [], writableDirs: [], network: false });
+    expect(profile).toContain('(deny mach-lookup (global-name "com.apple.pasteboard.1"))');
+  });
+
+  it('keeps an online job away from local sockets it did not make', async () => {
+    const dir = fs.mkdtempSync('/tmp/clui-sock-');
+    const socket = path.join(dir, 's');
+    let connections = 0;
+    const server = await import('net').then((n) => new Promise<import('net').Server>((res) => {
+      const s = n.createServer((c) => { connections += 1; c.end(); }).listen(socket, () => res(s));
+    }));
+    try {
+      await run(shell(`/usr/bin/nc -w 2 -U '${socket}' < /dev/null`), { allowNetwork: true });
+      expect(connections).toBe(0);
+    } finally {
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

@@ -3,7 +3,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { BrowserWindow } from 'electron';
-import { assertMainFrameSender, confirmExecutionConsent, isSafeToOpen, rejectLegacyLowLevelExecution, rejectUnmanagedFileCopy, requiresExecutionConsent, summarizeRunPaths } from './security.js';
+import { CATALOG_JOBS } from '@gui-bridge/shared';
+import { assertMainFrameSender, confirmExecutionConsent, isSafeToOpen, rejectLegacyLowLevelExecution, rejectUnmanagedFileCopy, requiresExecutionConsent, isBuiltInJob, runNeedsConsent, sendToWindow, summarizeRunPaths, windowOnlyIpc } from './security.js';
 
 describe('IPC security guards', () => {
   const mainFrame = {};
@@ -21,6 +22,40 @@ describe('IPC security guards', () => {
   it('rejects legacy arbitrary command and copy entry points', () => {
     expect(() => rejectLegacyLowLevelExecution()).toThrow(/validated workflow/);
     expect(() => rejectUnmanagedFileCopy()).toThrow(/Unmanaged/);
+  });
+
+  it('refuses other senders before a window-only handler runs', async () => {
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    const ipc = windowOnlyIpc({ handle: (channel: string, listener: never) => { handlers.set(channel, listener); } } as never, () => win);
+    let ran = 0;
+    ipc.handle('x', (_event, value: number) => { ran += value; return 'ok'; });
+    expect(() => handlers.get('x')!({ sender: webContents, senderFrame: {} }, 1)).toThrow('CLUI window');
+    expect(ran).toBe(0);
+    expect(handlers.get('x')!(event, 2)).toBe('ok');
+    expect(ran).toBe(2);
+  });
+
+  it('drops messages to a window that has closed', () => {
+    const sent: unknown[] = [];
+    const contents = { isDestroyed: () => false, send: (...args: unknown[]) => { sent.push(args); } };
+    sendToWindow({ isDestroyed: () => false, webContents: contents } as never, 'x', 1);
+    expect(sent).toEqual([['x', 1]]);
+    const closed = { isDestroyed: () => true, get webContents(): never { throw new TypeError('Object has been destroyed'); } };
+    expect(() => sendToWindow(closed as never, 'x', 1)).not.toThrow();
+    expect(() => sendToWindow(null, 'x', 1)).not.toThrow();
+  });
+
+  it('asks before a model-written job that nothing limits', () => {
+    const run = { dangerous: false, executorName: 'Native', sandboxed: false, builtIn: false };
+    expect(runNeedsConsent(run)).toBe(true);
+    expect(runNeedsConsent({ ...run, builtIn: true })).toBe(false);
+    expect(runNeedsConsent({ ...run, sandboxed: true })).toBe(false);
+    expect(runNeedsConsent({ ...run, executorName: 'Docker' })).toBe(false);
+    expect(runNeedsConsent({ ...run, builtIn: true, sandboxed: true, dangerous: true })).toBe(true);
+    const job = CATALOG_JOBS[0].workflow;
+    expect(isBuiltInJob(structuredClone(job))).toBe(true);
+    // A renderer cannot pass a changed command off as one of CLUI's own.
+    expect(isBuiltInJob({ ...job, execute: { ...job.execute, args: ['--other'] } })).toBe(false);
   });
 
   it('requires consent for every native or host-path execution', () => {

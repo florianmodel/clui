@@ -4,6 +4,19 @@
 
 Removed Transcribe, Windows export and GitHub source builds to keep CLUI focused on local file jobs.
 
+### Project review fixes
+
+- Files and folders whose names contain `output`, `$$` or `$&` work. Paths are put into a command in one pass, so a file name can no longer change the command.
+- Jobs have no fixed time limit any more: only 30 minutes without any output stops one. Setup test runs keep their short limits.
+- A settings file that cannot be read is never overwritten, and a damaged one is kept as `config.json.damaged-<time>`.
+- Sealed runs can no longer read the clipboard, stop other programs, or (with internet access) use other programs' local sockets.
+- Linux and Windows have no sandbox, so jobs CLUI did not write itself ask before each run there. The powerful-command check also recognizes inline scripts, `find -delete`, pipes into a shell and commands given by path or in quotes.
+- Tasks from a project folder (install, start, build) run that project's own code outside the sandbox. CLUI's main process now asks first, once per task until CLUI quits, and shows the script.
+- Every window request is checked for its sender in one place.
+- File details no longer need Apple's developer tools. Docker builds find Docker when CLUI is opened from Finder.
+- Quitting stops runs, folder tasks, installs and web apps. Docker's status keeps updating after the window is closed and reopened.
+- Electron 43.10.1. Packaged apps cannot be started as plain Node.js and load only their own, checked code. Signed releases keep library validation on.
+
 ### Languages and a new icon
 
 - CLUI speaks the computer's language by default: English, German, French, Spanish, Portuguese, Italian, Turkish, Russian, Arabic (right to left), Simplified Chinese, Japanese and Korean. Settings → Language changes it.

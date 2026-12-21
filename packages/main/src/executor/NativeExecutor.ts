@@ -8,7 +8,7 @@ import { executableSearchPath, managedToolReadRoots, resolveExecutable } from '.
 import type { ExecutionResult, LogCallback } from '../docker/DockerManager.js';
 import type { IExecutor, ExecuteOptions, CaptureResult } from './IExecutor.js';
 import { listFilesAsync } from './output-delivery.js';
-import { canceledRun, cleanRunDirs, createRunOutputDir, saveRunOutputs, stageInputFiles } from './run-files.js';
+import { canceledRun, cleanRunDirs, createRunOutputDir, idleTimeoutMessage, saveRunOutputs, stageInputFiles } from './run-files.js';
 import { SANDBOX_EXEC, buildSandboxProfile, resolveReal, sandboxAvailable, toolReadRoots } from './sandbox-profile.js';
 
 function executionEnvironment(extra?: Record<string, string>): NodeJS.ProcessEnv {
@@ -57,7 +57,8 @@ export class NativeExecutor implements IExecutor {
     opts: ExecuteOptions,
     onLog: LogCallback,
   ): Promise<ExecutionResult> {
-    const { inputBindings = [], outputDir, env, timeoutMs = 5 * 60 * 1000, onStage } = opts;
+    const { inputBindings = [], outputDir, env, idleTimeoutMs, onStage } = opts;
+    const timeoutMs = opts.timeoutMs ?? (idleTimeoutMs ? undefined : 5 * 60 * 1000);
     assertSafeBindingIds(inputBindings);
 
     const controller = new AbortController();
@@ -129,7 +130,7 @@ export class NativeExecutor implements IExecutor {
       const command = sandboxProfile ? [SANDBOX_EXEC, '-p', sandboxProfile, file, ...args] : [file, ...args];
       onStage?.('processing');
       signal.throwIfAborted();
-      const processResult = await this.spawnCommand(command, { env: runEnv, timeoutMs, cwd, signal }, onLog);
+      const processResult = await this.spawnCommand(command, { env: runEnv, timeoutMs, idleTimeoutMs, cwd, signal }, onLog);
       const result: ExecutionResult = {
         ...processResult,
         outputFiles: [],
@@ -170,7 +171,7 @@ export class NativeExecutor implements IExecutor {
 
   private spawnCommand(
     command: string[],
-    opts: { env?: Record<string, string>; timeoutMs: number; cwd?: string; signal?: AbortSignal },
+    opts: { env?: Record<string, string>; timeoutMs?: number; idleTimeoutMs?: number; cwd?: string; signal?: AbortSignal },
     onLog: LogCallback,
   ): Promise<CaptureResult> {
     return new Promise((resolve) => {
@@ -192,7 +193,14 @@ export class NativeExecutor implements IExecutor {
       let stdoutBytes = 0;
       let stderrBytes = 0;
 
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      const active = () => {
+        clearTimeout(idleTimer);
+        if (opts.idleTimeoutMs && !failure) idleTimer = setTimeout(() => stop(idleTimeoutMessage(opts.idleTimeoutMs!)), opts.idleTimeoutMs);
+      };
+
       proc.stdout.on('data', (chunk: Buffer) => {
+        active();
         stdoutBytes = this.pushBounded(stdoutChunks, stdoutBytes, chunk);
         for (const line of chunk.toString().split('\n')) {
           if (line.trim()) onLog('stdout', line);
@@ -200,6 +208,7 @@ export class NativeExecutor implements IExecutor {
       });
 
       proc.stderr.on('data', (chunk: Buffer) => {
+        active();
         stderrBytes = this.pushBounded(stderrChunks, stderrBytes, chunk);
         for (const line of chunk.toString().split('\n')) {
           if (line.trim()) onLog('stderr', line);
@@ -236,7 +245,9 @@ export class NativeExecutor implements IExecutor {
       this.cancelCommand = cancel;
       opts.signal?.addEventListener('abort', cancel, { once: true });
       if (opts.signal?.aborted) cancel();
-      const timer = setTimeout(() => stop(`Timed out after ${opts.timeoutMs}ms`), opts.timeoutMs);
+      const timer = opts.timeoutMs === undefined ? undefined
+        : setTimeout(() => stop(`Timed out after ${opts.timeoutMs}ms`), opts.timeoutMs);
+      active();
 
       proc.on('error', (err) => {
         failure ??= err.message;
@@ -245,6 +256,7 @@ export class NativeExecutor implements IExecutor {
 
       proc.on('close', (code) => {
         clearTimeout(timer);
+        clearTimeout(idleTimer);
         if (escalation) {
           clearTimeout(escalation);
           // A descendant can close both pipes before its parent's TERM.
@@ -267,50 +279,39 @@ export class NativeExecutor implements IExecutor {
     tempInputDir: string | null,
     outputDir: string,
   ): ResolvedExecution {
-    const replacements = inputBindings
-      .map((binding) => {
-        const hostDir = binding.type === 'directory_input'
-          ? binding.sourcePaths[0]
-          : `${tempInputDir ?? ''}/${binding.stepId}`;
-        const hostValue = binding.multiple || binding.type === 'directory_input'
-          ? hostDir
-          : `${hostDir}/${path.basename(binding.sourcePaths[0])}`;
-        return [
-          [binding.containerValue, hostValue] as const,
-          [binding.containerDir, hostDir] as const,
-        ];
-      })
-      .flat()
-      .sort((a, b) => b[0].length - a[0].length);
-
-    const rewriteValue = (value: string): string => {
-      let rewritten = value;
-      for (const [needle, replacement] of replacements) {
-        rewritten = rewritten.replaceAll(needle, replacement);
+    // In shell mode the script was single-quote-escaped at resolve time, so both
+    // the paths looked for and the host paths put in sit inside '…' spans: a
+    // quote in either must be written as '\'' or it would end the span and run
+    // the rest of a file name as shell code.
+    const encode = execution.mode === 'shell'
+      ? (value: string) => value.replace(/'/g, () => `'\\''`)
+      : (value: string) => value;
+    const hostPaths = new Map<string, string>();
+    for (const binding of inputBindings) {
+      const hostDir = binding.type === 'directory_input'
+        ? binding.sourcePaths[0]
+        : `${tempInputDir ?? ''}/${binding.stepId}`;
+      hostPaths.set(encode(binding.containerDir), encode(hostDir));
+      if (!binding.multiple && binding.type !== 'directory_input') {
+        hostPaths.set(encode(binding.containerValue), encode(`${hostDir}/${path.basename(binding.sourcePaths[0])}`));
       }
-      rewritten = rewritten.replace(/\/output\b/g, outputDir);
-      return rewritten;
-    };
+    }
 
-    // In shell mode the script was single-quote-escaped at resolve time, so
-    // substituted host paths sit inside '…' spans. A raw path containing a
-    // quote (e.g. /Users/O'Brien/…) would terminate quoting and execute the
-    // remainder as shell code. Escape embedded quotes so they stay literal.
-    const escapeForShellSpan = (value: string): string => value.replace(/'/g, `'\\''`);
-
-    const rewriteValueEscaped = (value: string): string => {
-      let rewritten = value;
-      for (const [needle, replacement] of replacements) {
-        rewritten = rewritten.replaceAll(needle, escapeForShellSpan(replacement));
-      }
-      rewritten = rewritten.replace(/\/output\b/g, escapeForShellSpan(outputDir));
-      return rewritten;
-    };
+    // One pass over the original text: a host path that was put in is never
+    // searched again, so a chosen "output.mp4" or "my/output" folder keeps its
+    // name. A replacer function keeps "$&" and friends in names literal.
+    const inputs = [...hostPaths.keys()].sort((a, b) => b.length - a.length)
+      .map((needle) => `${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_-])`);
+    // "/output" only as a folder of its own, and not a second time inside a
+    // path that already starts there ("/output/output").
+    const pattern = new RegExp([...inputs, `(?<!/output(?:/[\\w.%-]*)*)/output(?![\\w.-])`].join('|'), 'g');
+    const rewriteValue = (value: string): string =>
+      value.replace(pattern, (match) => hostPaths.get(match) ?? encode(outputDir));
 
     if (execution.mode === 'shell') {
       return {
         ...execution,
-        shellScript: execution.shellScript ? rewriteValueEscaped(execution.shellScript) : execution.shellScript,
+        shellScript: execution.shellScript ? rewriteValue(execution.shellScript) : execution.shellScript,
       };
     }
 

@@ -25,7 +25,7 @@ export class DockerExecutor implements IExecutor {
     opts: ExecuteOptions,
     onLog: LogCallback,
   ): Promise<ExecutionResult> {
-    const { inputBindings = [], outputDir, env, timeoutMs, onStage } = opts;
+    const { inputBindings = [], outputDir, env, timeoutMs, idleTimeoutMs, onStage } = opts;
     assertSafeBindingIds(inputBindings);
 
     const controller = new AbortController();
@@ -69,6 +69,7 @@ export class DockerExecutor implements IExecutor {
           entrypoint,
           env,
           timeout: timeoutMs,
+          idleTimeout: idleTimeoutMs,
           signal,
         },
         onLog,

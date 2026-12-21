@@ -28,6 +28,10 @@ npm run build
 npm run package:mac
 ```
 
+## Release hardening
+
+`electronFuses` in `package.json` turns off running the app as Node.js and `NODE_OPTIONS`, and makes it load only its checked ASAR; `package:validate` verifies this. The inspector fuse stays on because the packaged benchmark drives the app through it. Signed candidates use `build/entitlements.mac.release.plist` (library validation on); unsigned local builds need `entitlements.mac.plist`.
+
 ## Signed beta candidate
 
 The manual **macOS beta candidate (manual)** workflow builds both configured architectures, signs them with Developer ID, submits them for notarization, staples and verifies the tickets, assesses the mounted apps with Gatekeeper, and creates SHA-256 checksums. It uploads the two DMGs and checksum file as a short-lived workflow artifact. It does not create a GitHub release or publish downloads.

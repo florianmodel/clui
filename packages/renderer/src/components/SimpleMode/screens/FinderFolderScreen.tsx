@@ -111,16 +111,13 @@ export function FinderFolderScreen({ folderPath, onBack, onOpenProject, onInstal
         onInstall(action.owner, action.repo, friendlyProjectName(action.repo));
         return;
       }
-      if (action.confirm) {
-        const res = await window.electronAPI.dialog.confirm(action.confirm);
-        if (!res.confirmed) return;
-      }
       setLogs([]);
       setRunMessage(null);
       setFailureDetail(null);
       setCurrentActionLabel(action.label);
       setRunState({ status: 'running', actionId: action.id, detectedUrls: [] });
       const result = await window.electronAPI.folder.run({ folderPath, actionId: action.id });
+      if (result.canceled) { setRunState({ status: 'idle', detectedUrls: [] }); return; }
       if (!result.ok || !result.runId) {
         setRunState({ status: 'error', actionId: action.id, detectedUrls: [] });
         setRunMessage(t('jobs.folder.didntWork'));

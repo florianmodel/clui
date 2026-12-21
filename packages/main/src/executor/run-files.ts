@@ -6,6 +6,12 @@ import type { ExecutionResult, LogCallback } from '../docker/DockerManager.js';
 import type { ExecuteOptions } from './IExecutor.js';
 import { copyRegularFile, deliverFiles, writeUnique, type DeliveryLocation } from './output-delivery.js';
 
+/** Runs the person started have no fixed end: only silence this long stops them (Cancel always works). */
+export const RUN_IDLE_TIMEOUT_MS = 30 * 60_000;
+export function idleTimeoutMessage(ms: number): string {
+  return `The job showed no activity for ${Math.max(1, Math.round(ms / 60_000))} minutes and was stopped.`;
+}
+
 export function expectsOutputFiles(workflow: Workflow): boolean {
   const config = workflow.execute;
   if (config.result) return config.result === 'files';

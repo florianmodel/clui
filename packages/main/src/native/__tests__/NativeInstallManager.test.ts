@@ -45,3 +45,20 @@ it('accepts a successful check when help is written only to stderr', async () =>
     verifyArgs: ['-e', 'console.error("usage: tool")'],
   })).resolves.toBe('installed');
 });
+
+it('terminates every in-flight install, with or without a project id', async () => {
+  const manager = new NativeInstallManager();
+  const internals = manager as unknown as {
+    pickPackageManager: () => Promise<string>;
+    buildInstallCommand: () => Promise<string[]>;
+  };
+  vi.spyOn(internals, 'pickPackageManager').mockResolvedValue('npm');
+  vi.spyOn(internals, 'buildInstallCommand').mockResolvedValue([process.execPath, '-e', 'setTimeout(() => {}, 4000)']);
+  const entry = { projectKey: 'example--tool', binary: 'tool', install: {}, dockerfile: '', verifyArgs: [] };
+  let started = 0;
+  const runs = [undefined, 'example--tool'].map((id) => manager.install(entry, () => { started += 1; }, id));
+  await vi.waitFor(() => expect(started).toBe(2));
+  await new Promise((resolve) => setImmediate(resolve));
+  manager.cancelAll();
+  for (const result of await Promise.all(runs)) expect(result.ok).toBe(false);
+});
